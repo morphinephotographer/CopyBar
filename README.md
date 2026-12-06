@@ -1,9 +1,9 @@
-<p align="center"><img src="AppIcon.png" width="160" alt="CopyBar app icon"></p>
+<p align="center"><img src="assets/AppIcon.png" width="160" alt="CopyBar app icon"></p>
 <h1 align="center">CopyBar</h1>
 <p align="center">Grab text anywhere. Keep it local.</p>
 <p align="center">macOS 14+ · Apple silicon · Swift · MIT</p>
 
-**English** · [Українська](README.uk.md) · [Русский](README.ru.md)
+**English** · [Українська](docs/README.uk.md) · [Русский](docs/README.ru.md)
 
 ## Copy text from anywhere on your screen
 
@@ -21,9 +21,9 @@ Hold **Option**, drag over an area and release: CopyBar recognizes the text and 
 
 ## Install
 
-Download **CopyBar-0.6.2.dmg** from [Releases](https://github.com/morphinephotographer/CopyBar/releases), open it and drag **CopyBar.app** into **Applications**. A ZIP with the application and source is also provided with the release.
+Download **CopyBar-0.6.3.dmg** from [Releases](https://github.com/morphinephotographer/CopyBar/releases), open it and drag **CopyBar.app** into **Applications**. A ZIP with the application and source is also provided with the release.
 
-Requires **macOS 14 or later**. The distributed 0.6.2 build is for **Apple silicon**. It is ad hoc signed and is not notarized with an Apple Developer ID. macOS may require approval in **System Settings → Privacy & Security** before the first launch. Only approve a build whose source you trust.
+Requires **macOS 14 or later**. The distributed 0.6.3 build is for **Apple silicon**. It is ad hoc signed and is not notarized with an Apple Developer ID. macOS may require approval in **System Settings → Privacy & Security** before the first launch. Only approve a build whose source you trust.
 
 Allow **Screen Recording** to read the selected screen area and **Accessibility** to detect the Option-drag gesture. After replacing an ad hoc build, macOS may require granting these permissions again. Run one version at a time.
 
@@ -44,7 +44,7 @@ OCR runs locally. Screen images stay in memory and are neither saved to disk nor
 
 ## Build from source
 
-Download and extract [CopyBar-0.6.2-Source.zip](CopyBar-0.6.2-Source.zip). Install Xcode Command Line Tools, then run from the extracted source folder:
+Install Xcode Command Line Tools, then run from the repository root:
 
 ```sh
 zsh scripts/build.sh
