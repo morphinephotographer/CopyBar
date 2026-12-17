@@ -11,12 +11,13 @@ cp .build/CopyBar "$app/Contents/MacOS/CopyBar"
 strip -S "$app/Contents/MacOS/CopyBar"
 /usr/bin/python3 - "$app/Contents/Info.plist" <<'PY'
 import plistlib,sys
-p = {'CFBundleIdentifier':'com.morphine.grab','CFBundleName':'CopyBar','CFBundleDisplayName':'CopyBar','CFBundleExecutable':'CopyBar','CFBundlePackageType':'APPL','CFBundleInfoDictionaryVersion':'6.0','CFBundleShortVersionString':'0.8.1','CFBundleVersion':'26','LSMinimumSystemVersion':'14.0','LSUIElement':True,'NSHighResolutionCapable':True,'NSPrincipalClass':'NSApplication','CFBundleIconFile':'AppIcon','LSApplicationCategoryType':'public.app-category.productivity','NSScreenCaptureUsageDescription':'CopyBar recognizes text on the display you select. Screen images stay in memory and are not saved or uploaded.'}
+p = {'CFBundleIdentifier':'com.morphine.grab','CFBundleName':'CopyBar','CFBundleDisplayName':'CopyBar','CFBundleExecutable':'CopyBar','CFBundlePackageType':'APPL','CFBundleInfoDictionaryVersion':'6.0','CFBundleShortVersionString':'0.8.2','CFBundleVersion':'27','LSMinimumSystemVersion':'14.0','LSUIElement':True,'NSHighResolutionCapable':True,'NSPrincipalClass':'NSApplication','CFBundleIconFile':'AppIcon','LSApplicationCategoryType':'public.app-category.productivity','NSScreenCaptureUsageDescription':'CopyBar recognizes text on the display you select. Screen images stay in memory and are not saved or uploaded.'}
 with open(sys.argv[1],'wb') as f: plistlib.dump(p,f)
 PY
 mkdir -p "$app/Contents/Resources/Licenses"
 cp docs/Licenses/* "$app/Contents/Resources/Licenses/"
 swift scripts/make-icon.swift "$app/Contents/Resources"
+zsh scripts/build-whisper.sh "$app"
 codesign --force --sign - "$app"
 codesign --verify --deep --strict "$app"
 "$app/Contents/MacOS/CopyBar" --self-test

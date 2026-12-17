@@ -104,6 +104,12 @@ func runSpeechSmoke(root:URL) async throws {
     var options=ActionOptions();options.model="small-q5_1";options.language="en"
     let output=try StorageManager.directory(root.appendingPathComponent("output"))
     let progress=SpeechProgress()
+    print("SPEECH SMOKE: verifying bundled executable")
+    _ = try await MediaDownloadEngine.ensure(.whisper)
+    print("SPEECH SMOKE: verifying/downloading pinned model")
+    _ = try await ModelManager.shared.ensure(options.model) { _ in }
+    print("SPEECH SMOKE: executing recognition")
+    options.hardware=false // virtual CI hosts may not expose Metal
     let files=try await WhisperEngine.transcribe(source,options:options,into:output) { progress.update($0) }
     guard let json=files.first(where:{$0.pathExtension=="json"}),files.count==5,files.allSatisfy({StorageManager.size($0)>0}) else { throw ToolkitError.verification }
     let transcript=try Transcript.load(json)

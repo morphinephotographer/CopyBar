@@ -456,8 +456,12 @@ struct DependenciesView:View {
                     ForEach(EngineDependency.allCases) { engine in
                         HStack {
                             VStack(alignment:.leading) { Text(engine.rawValue);Text(installed[engine.rawValue] ?? "—").font(.caption).foregroundStyle(.secondary).lineLimit(2) };Spacer()
+                            if engine == .whisper {
+                                Text(tr("Built in","Встроен","Вбудований")).font(.caption).foregroundStyle(.secondary)
+                            } else {
                             Button(installed[engine.rawValue]==nil ? tr("Install","Установить","Установити"):tr("Update","Обновить","Оновити")) { run(engine.rawValue) { _ = try await DependencyManager.shared.install(engine) } }.disabled(busy != nil || tasks.activeCount>0)
                             Menu { Button(tr("Roll back","Откатить","Відкотити")) { run(engine.rawValue) { try await DependencyManager.shared.rollback(engine) } };Button(tr("Delete","Удалить","Видалити")) { run(engine.rawValue) { try await DependencyManager.shared.remove(engine) } } } label:{ Image(systemName:"ellipsis") }.fixedSize().disabled(busy != nil || tasks.activeCount>0)
+                            }
                         }
                     }
                     Divider()

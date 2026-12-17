@@ -8,9 +8,8 @@
 - Optional FFmpeg/FFprobe use signed Martin Riedl release builds, verified against
   their version-pinned publisher SHA-256 files; release asset URLs are resolved
   from the publisher homepage because the latest redirect endpoints returned 404.
-- Optional Whisper CLI uses derektu/whisper-cpp-macos-bin builds of whisper.cpp,
-  architecture-selected and checked against GitHub release asset SHA-256 metadata.
-- Models use ggerganov/whisper.cpp on Hugging Face, checked against LFS SHA-256/size.
+- whisper.cpp 1.8.2 CLI is built from upstream commit 4979e04f5dcaccb36057e059bbaed8a2f5288315 and bundled with its MIT license, signed as a nested executable.
+- Models use ggerganov/whisper.cpp on Hugging Face, with pinned revision and published SHA-256. Models are downloaded on first use.
 
 Install/update are explicit, integrity/signature checks fail closed, and previous
 executables are retained for rollback. No quarantine removal or macOS security
@@ -22,6 +21,5 @@ https://github.com/yt-dlp/yt-dlp
 https://github.com/denoland/deno
 https://ffmpeg.martin-riedl.de/
 https://github.com/ggml-org/whisper.cpp
-https://github.com/derektu/whisper-cpp-macos-bin
 https://huggingface.co/ggerganov/whisper.cpp
 https://github.com/libjpeg-turbo/libjpeg-turbo

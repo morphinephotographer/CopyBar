@@ -6,7 +6,7 @@ enum EngineDependency: String, CaseIterable, Identifiable, Codable, Sendable {
     case ytdlp = "yt-dlp", ffmpeg, ffprobe, whisper = "whisper-cli", deno
     var id: String { rawValue }
     var repository: String? {
-        switch self { case .ytdlp: return "yt-dlp/yt-dlp"; case .deno: return "denoland/deno"; case .whisper: return "derektu/whisper-cpp-macos-bin"; default: return nil }
+        switch self { case .ytdlp: return "yt-dlp/yt-dlp"; case .deno: return "denoland/deno"; case .whisper: return nil; default: return nil }
     }
 }
 actor DependencyManager {
@@ -22,17 +22,18 @@ actor DependencyManager {
     private var installations: [EngineDependency: Task<URL, Error>] = [:]
     func executable(_ dependency: EngineDependency) throws -> URL {
         let directory = Self.engineDirectory.appendingPathComponent(dependency.rawValue, isDirectory: true)
-        let candidates = [directory.appendingPathComponent(dependency.rawValue),
-                          Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/" + dependency.rawValue)]
+        let bundled=Bundle.main.bundleURL.appendingPathComponent("Contents/Helpers/" + dependency.rawValue)
+        let candidates = dependency == .whisper ? [bundled] : [directory.appendingPathComponent(dependency.rawValue),bundled]
         guard let result = candidates.first(where: { FileManager.default.isExecutableFile(atPath: $0.path) }) else { throw ToolkitError(.missingEngine) }
         return result
     }
     func version(_ dependency: EngineDependency) async -> String? {
-        if dependency == .whisper, (try? executable(dependency)) != nil { return "whisper.cpp" }
+        if dependency == .whisper, (try? executable(dependency)) != nil { return "whisper.cpp 1.8.2" }
         guard let url = try? executable(dependency), let result = try? await ProcessRunner.run(url, [dependency == .ffmpeg || dependency == .ffprobe ? "-version" : "--version"], maxOutput: 65536) else { return nil }
         return String(decoding: result.data, as: UTF8.self).split(whereSeparator: \.isNewline).first.map(String.init) ?? dependency.rawValue
     }
     func install(_ dependency: EngineDependency) async throws -> URL {
+        if dependency == .whisper { return try executable(dependency) }
         if let existing = installations[dependency] { return try await existing.value }
         let task = Task { try await self.performInstall(dependency) }
         installations[dependency] = task
@@ -51,9 +52,6 @@ actor DependencyManager {
         switch dependency {
         case .ytdlp: name = "yt-dlp_macos"
         case .deno: name = "deno-\(Self.architecture == "arm64" ? "aarch64" : "x86_64")-apple-darwin.zip"
-        case .whisper:
-            guard let asset = release.assets.first(where: { $0.name.hasSuffix("macos-\(Self.architecture)-\(Self.architecture == "arm64" ? "metal" : "accelerate").zip") }) else { throw ToolkitError(.unavailable) }
-            name = asset.name
         default: throw ToolkitError(.missingEngine)
         }
         guard let asset = release.assets.first(where: { $0.name == name }),
@@ -139,7 +137,7 @@ actor DependencyManager {
         };return root
     }
     func importExecutable(_ source: URL, dependency: EngineDependency, sha256: String) async throws {
-        guard sha256.count == 64, try StorageManager.sha256(source) == sha256.lowercased() else { throw ToolkitError(.verification) }
+        guard dependency != .whisper,sha256.count == 64, try StorageManager.sha256(source) == sha256.lowercased() else { throw ToolkitError(.verification) }
         _ = try await ProcessRunner.run(URL(fileURLWithPath: "/usr/bin/codesign"), ["--verify", "--strict", source.path])
         let root = try StorageManager.directory(Self.engineDirectory.appendingPathComponent(dependency.rawValue))
         let destination = root.appendingPathComponent(dependency.rawValue)
@@ -151,19 +149,36 @@ actor DependencyManager {
         else { try FileManager.default.moveItem(at: pending, to: destination) }
     }
     func rollback(_ dependency: EngineDependency) throws {
+        guard dependency != .whisper else { throw ToolkitError.invalid }
         let destination = Self.engineDirectory.appendingPathComponent(dependency.rawValue)
         let previous = Self.engineDirectory.appendingPathComponent(dependency.rawValue + ".previous")
         guard FileManager.default.fileExists(atPath: previous.path) else { throw ToolkitError(.unavailable) }
         if FileManager.default.fileExists(atPath: destination.path) { try FileManager.default.removeItem(at: destination) }
         try FileManager.default.moveItem(at: previous, to: destination)
     }
-    func remove(_ dependency: EngineDependency) throws { try FileManager.default.removeItem(at: Self.engineDirectory.appendingPathComponent(dependency.rawValue)) }
+    func remove(_ dependency: EngineDependency) throws { guard dependency != .whisper else { throw ToolkitError.invalid };try FileManager.default.removeItem(at: Self.engineDirectory.appendingPathComponent(dependency.rawValue)) }
 }
 
 struct WhisperModel: Identifiable, Sendable {
     let id: String
     let bytes: Int64
     var filename: String { "ggml-\(id).bin" }
+    // SHA-256 from the publisher's model file pages. Do not mistake Xet's
+    // chunk-store hash for the SHA-256 of the downloaded model.
+    static let revision="0b364b566045a405be7225ee1e415a073e04da77"
+    var digest:String {
+        switch id {
+        case "small":return "1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b"
+        case "small-q5_1":return "ae85e4a935d7a567bd102fe55afc16bb595bdb618e11b2fc7591bc08120411bb"
+        case "medium":return "6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208"
+        case "large-v3-turbo":return "1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69"
+        case "large-v3-turbo-q5_0":return "394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2"
+        case "large-v3":return "64d182b440b98d5203c4f9bd541544d84c605196c4f7b845dfa11fb23594d1e2"
+        default:return ""
+        }
+    }
+    func accepts(size:Int64)->Bool { size>=bytes*9/10 && size<=bytes*11/10 }
+    var downloadURL:URL { URL(string:"https://huggingface.co/ggerganov/whisper.cpp/resolve/\(Self.revision)/\(filename)")! }
     static let available: [Self] = [.init(id: "small", bytes: 488_000_000), .init(id: "small-q5_1", bytes: 190_000_000), .init(id: "medium", bytes: 1_530_000_000), .init(id: "large-v3-turbo", bytes: 1_620_000_000), .init(id: "large-v3-turbo-q5_0", bytes: 574_000_000), .init(id: "large-v3", bytes: 3_100_000_000)]
 }
 struct ModelReceipt: Codable, Equatable, Sendable {
@@ -187,11 +202,13 @@ actor ModelManager {
         let (model,target,receipt)=try paths(id)
         let size=StorageManager.size(target)
         if FileManager.default.fileExists(atPath:receipt.path) {
-            guard let data=try? Data(contentsOf:receipt),let value=try? JSONDecoder().decode(ModelReceipt.self,from:data),value.accepts(size:size) else { throw ToolkitError.verification }
+            guard let data=try? Data(contentsOf:receipt),let value=try? JSONDecoder().decode(ModelReceipt.self,from:data),value.accepts(size:size),value.sha256==model.digest else { throw ToolkitError.verification }
         } else {
             // Older versions already verified the downloads, but did not write a receipt.
             // A clearly truncated legacy model must not be treated as installed.
-            guard size>=model.bytes*9/10,size<=model.bytes*11/10 else { throw ToolkitError.missingModel }
+            guard model.accepts(size:size) else { throw ToolkitError.missingModel }
+            guard try StorageManager.sha256(target)==model.digest else { throw ToolkitError.verification }
+            try StorageManager.atomicJSON(ModelReceipt(bytes:size,sha256:model.digest),to:receipt)
         }
         return target
     }
@@ -212,14 +229,8 @@ actor ModelManager {
     private func performDownload(_ id:String,progress:@escaping @Sendable (DownloadProgress)->Void) async throws {
         let (model,target,receiptURL)=try paths(id)
         let directory=try StorageManager.directory(root)
-        let metadata=URL(string:"https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main?recursive=false&expand=false")!
-        let (data,response)=try await URLSession.shared.data(from:metadata)
-        struct Entry:Decodable { struct LFS:Decodable { var oid:String;var size:Int64 };var path:String;var lfs:LFS? }
-        guard (response as? HTTPURLResponse)?.statusCode==200,
-              let item=try JSONDecoder().decode([Entry].self,from:data).first(where:{$0.path==model.filename}),
-              let lfs=item.lfs else { throw ToolkitError.verification }
-        let expected=ModelReceipt(bytes:lfs.size,sha256:lfs.oid.lowercased())
-        guard expected.valid,expected.bytes<=NativeDownloadEngine.maximumBytes else { throw ToolkitError.verification }
+        let expected=ModelReceipt(bytes:model.bytes,sha256:model.digest)
+        guard expected.valid else { throw ToolkitError.verification }
         try StorageManager.checkSpace(at:directory,required:expected.bytes)
         let staging=directory.appendingPathComponent(".Downloads").appendingPathComponent(id)
         let identity=staging.appendingPathComponent("model-receipt.json")
@@ -231,20 +242,21 @@ actor ModelManager {
         let candidates=try FileManager.default.contentsOfDirectory(at:staging,includingPropertiesForKeys:[.isRegularFileKey,.isSymbolicLinkKey])
         let completed=candidates.first { file in
             let values=try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
-            return values?.isRegularFile==true && values?.isSymbolicLink != true && expected.accepts(size:StorageManager.size(file))
+            return values?.isRegularFile==true && values?.isSymbolicLink != true && model.accepts(size:StorageManager.size(file))
         }
         let file:URL
         if let completed { file=completed }
-        else { file=try await NativeDownloadEngine().fetch(URL(string:"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(model.filename)")!,directory:staging,progress:progress) }
+        else { file=try await NativeDownloadEngine().fetch(model.downloadURL,directory:staging,progress:progress) }
         try Task.checkCancellation()
-        let verified=try expected.accepts(size:StorageManager.size(file)) && StorageManager.sha256(file)==expected.sha256
+        let verified=try model.accepts(size:StorageManager.size(file)) && StorageManager.sha256(file)==expected.sha256
         guard verified else { try? FileManager.default.removeItem(at:staging);throw ToolkitError.verification }
         // Publish only verified bytes; failed or paused downloads leave the previous model untouched.
         if FileManager.default.fileExists(atPath:target.path) { _ = try FileManager.default.replaceItemAt(target,withItemAt:file) }
         else { try FileManager.default.moveItem(at:file,to:target) }
-        try StorageManager.atomicJSON(expected,to:receiptURL)
+        let verifiedReceipt=ModelReceipt(bytes:StorageManager.size(target),sha256:model.digest)
+        try StorageManager.atomicJSON(verifiedReceipt,to:receiptURL)
         try? FileManager.default.removeItem(at:staging)
-        progress(.init(fraction:1,bytesPerSecond:0,received:expected.bytes,expected:expected.bytes))
+        progress(.init(fraction:1,bytesPerSecond:0,received:verifiedReceipt.bytes,expected:verifiedReceipt.bytes))
     }
     func remove(_ id:String) throws {
         guard downloads[id]==nil else { throw ToolkitError.invalid }

@@ -3,7 +3,6 @@ on:
   workflow_dispatch:
   push:
     branches: [main, "feature/**"]
-  pull_request:
 concurrency:
   group: copybar-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
@@ -21,6 +20,9 @@ jobs:
         run: command -v cmake || brew install cmake
       - name: Build and regression checks
         run: zsh scripts/build.sh
+      - name: Real local Whisper smoke test
+        timeout-minutes: 12
+        run: dist/CopyBar.app/Contents/MacOS/CopyBar --speech-smoke
       - name: Build preview installers
         run: zsh scripts/package.sh
       - uses: actions/upload-artifact@v4
@@ -32,7 +34,3 @@ jobs:
             release/*Preview-SHA256SUMS.txt
           retention-days: 14
           if-no-files-found: error
-      - name: Real local Whisper smoke test
-        timeout-minutes: 12
-        continue-on-error: true
-        run: dist/CopyBar.app/Contents/MacOS/CopyBar --speech-smoke

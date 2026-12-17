@@ -1,6 +1,10 @@
+# 0.8.2 build 27 validation status
+
+New upstream bundled engine and pinned model checks; real speech smoke is a required packaging gate. Results pending.
+
 # 0.8.1 build 26 validation status
 
-New regression tests validate model receipt checks, timestamp/search, progress and edited export safety. CI also attempts a real synthetic English speech test; network or voice availability can affect that additional test.
+New regression tests validate model receipt checks, timestamp/search, progress and edited export safety. CI 50038948332 passed 45 deterministic and 143 smart checks (188 total). The standalone speech smoke failed integrity verification; its step was non-blocking. Build 26 is not verified for actual Whisper inference.
 
 # 0.8.0 build 25 validation status
 

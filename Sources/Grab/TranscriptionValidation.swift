@@ -33,8 +33,8 @@ func runTranscriptionValidation(root:URL,logger:@escaping @Sendable(String)->Voi
     let manager=ModelManager(root:modelRoot)
     do { _ = try await manager.url("small");throw GrabError.message("FAIL: truncated legacy model accepted") } catch ToolkitError.missingModel { try check(true,"truncated legacy model is not installed") }
     try StorageManager.atomicJSON(receipt,to:modelFile.appendingPathExtension("receipt.json"))
-    let installed=try await manager.url("small")
-    try check(installed==modelFile,"model receipt resolves matching installed bytes")
+    do { _ = try await manager.url("small");throw GrabError.message("FAIL: unknown model digest accepted") } catch ToolkitError.verification { try check(true,"receipt must match pinned model digest") }
+    try check(WhisperModel.available.allSatisfy { $0.digest.count==64 && $0.downloadURL.path.contains(WhisperModel.revision) },"all model downloads are pinned to publisher revision and digest")
     try Data([0]).write(to:modelFile)
     do { _ = try await manager.url("small");throw GrabError.message("FAIL: damaged model accepted") } catch ToolkitError.verification { try check(true,"damaged verified model is rejected") }
     try await manager.remove("small")

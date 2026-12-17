@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.2 preview (build 27)
+
+- Build whisper.cpp 1.8.2 from its pinned upstream commit and bundle the signed CLI.
+- Pin model SHA-256 and download revision; avoid reliance on mutable release metadata.
+- Require actual local speech recognition in CI before packaging.
+- Show the built-in engine as non-removable in settings.
+
 ## 0.8.1 preview (build 26)
 
 - Local Whisper first-use engine/model installation with resumable, checksum-verified model download.
