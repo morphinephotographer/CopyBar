@@ -35,6 +35,7 @@ struct JobRecord:Codable,Identifiable,Sendable {
     var outputs:[URL]=[]
     var intermediate:[URL]=[]
     var issue:String?
+    var transcriptFiles:[URL] { speech ? outputs.filter { $0.pathExtension.lowercased()=="json" && $0.lastPathComponent.hasPrefix("Transcript") }:[] }
     var sources:[ContentReference] { [source]+(additionalSources ?? []) }
     var speech:Bool { [.transcribe,.lecture,.podcast].contains(action) || options.customSteps.contains(.transcribe) }
     var videoEncode:Bool { action == .smallVideo || (kind == .video || kind == .directURL && ContentDetector.fileKind(source.url.pathExtension) == .video) && [.convert,.compress].contains(action) }
@@ -54,6 +55,7 @@ final class SmartTaskManager:ObservableObject {
     static let shared=SmartTaskManager()
     @Published private(set) var jobs:[JobRecord]
     @Published var errorMessage=""
+    var onCompletion:((JobRecord)->Void)?
     private var active:[UUID:Task<Void,Never>]=[:]
     private var paused=Set<UUID>()
     private var generations:[UUID:UUID]=[:]
@@ -153,7 +155,7 @@ final class SmartTaskManager:ObservableObject {
                 do {
                     try await withTaskCancellationHandler { try await worker.value } onCancel:{ worker.cancel() }
                     try Task.checkCancellation()
-                    if let self,!self.shuttingDown,let index=self.jobs.firstIndex(where:{$0.id==id}) { self.jobs[index].state = .completed;self.jobs[index].progress=1;self.jobs[index].speed=0 }
+                    if let self,!self.shuttingDown,let index=self.jobs.firstIndex(where:{$0.id==id}) { self.jobs[index].state = .completed;self.jobs[index].progress=1;self.jobs[index].speed=0;self.onCompletion?(self.jobs[index]) }
                 } catch {
                     if let self,!self.shuttingDown,let index=self.jobs.firstIndex(where:{$0.id==id}) {
                         let cancelled=Task.isCancelled || error is CancellationError

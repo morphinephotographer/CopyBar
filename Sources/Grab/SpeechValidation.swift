@@ -5,7 +5,7 @@ private final class SpeechProgress:@unchecked Sendable {
     private let lock=NSLock()
     private var maximum=0.0
     private var processing=false
-    func update(_ value:Double) { lock.lock();defer { lock.unlock() };maximum=max(maximum,value);if value>0.1 && value<1 { processing=true } }
+    func update(_ value:Double) { lock.lock();defer { lock.unlock() };maximum=max(maximum,value);if value>0.4 && value<1 { processing=true } }
     var value:Double { lock.lock();defer { lock.unlock() };return maximum }
     var sawProcessing:Bool { lock.lock();defer { lock.unlock() };return processing }
 }
@@ -92,4 +92,23 @@ func runSpeechValidation(root:URL,logger:@escaping @Sendable(String)->Void) asyn
     do { _ = try await cancelled.value;throw GrabError.message("FAIL: Whisper cancellation") }
     catch is CancellationError { try check(!FileManager.default.fileExists(atPath:cancelledDirectory.appendingPathComponent("Transcript.txt").path),"Whisper cancellation produces no completed transcript") }
     logger("SPEECH VALIDATION: \(count) checks passed")
+}
+
+
+// A single small, synthetic English fixture exercises the production first-use
+// installer and actual local recognition. No user files leave the Mac.
+func runSpeechSmoke(root:URL) async throws {
+    let root=try StorageManager.directory(root)
+    let source=root.appendingPathComponent("smoke-speech.aiff")
+    _ = try await ProcessRunner.run(URL(fileURLWithPath:"/usr/bin/say"),["-v","Samantha","-o",source.path,"Today we are testing local speech recognition. The photographer works in the studio and adjusts the lighting."])
+    var options=ActionOptions();options.model="small-q5_1";options.language="en"
+    let output=try StorageManager.directory(root.appendingPathComponent("output"))
+    let progress=SpeechProgress()
+    let files=try await WhisperEngine.transcribe(source,options:options,into:output) { progress.update($0) }
+    guard let json=files.first(where:{$0.pathExtension=="json"}),files.count==5,files.allSatisfy({StorageManager.size($0)>0}) else { throw ToolkitError.verification }
+    let transcript=try Transcript.load(json)
+    guard transcript.language=="en",transcript.wordCount>=5,progress.value==1,
+          speechWordErrorRate("Today we are testing local speech recognition. The photographer works in the studio and adjusts the lighting.",transcript.text)<=0.5 else { throw ToolkitError.verification }
+    print("PASS: real offline Whisper inference, first-use installer, TXT/SRT/VTT/MD/JSON output")
+    print("SPEECH SMOKE: "+transcript.text)
 }

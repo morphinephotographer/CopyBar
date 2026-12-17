@@ -23,7 +23,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         SmartPreferences.register()
         ClipboardMonitor.shared.onContent = { content in SmartWindows.shared.suggest(content) }
         ClipboardMonitor.shared.start()
-        _ = SmartTaskManager.shared
+        SmartTaskManager.shared.onCompletion = { job in SmartWindows.shared.transcriptionCompleted(job) }
         NSApp.setActivationPolicy(.accessory)
         let mainMenu = NSMenu(), appItem = NSMenuItem(), appMenu = NSMenu()
         mainMenu.addItem(appItem); appItem.submenu = appMenu

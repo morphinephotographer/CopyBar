@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.8.1 preview (build 26)
+
+- Local Whisper first-use engine/model installation with resumable, checksum-verified model download.
+- Completion popup and direct open/copy from tasks.
+- Transcript editor search, full-text view, duration, word count and safe save/export.
+- Validate model receipts, progress callbacks and transcript timestamps.
+- Add an English synthetic-speech inference smoke test to CI.
+
 ## 0.8.0 preview (build 25)
 
 - Context panel with one-click queueing, visible defaults, settings and confirmation.

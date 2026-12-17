@@ -166,32 +166,90 @@ struct WhisperModel: Identifiable, Sendable {
     var filename: String { "ggml-\(id).bin" }
     static let available: [Self] = [.init(id: "small", bytes: 488_000_000), .init(id: "small-q5_1", bytes: 190_000_000), .init(id: "medium", bytes: 1_530_000_000), .init(id: "large-v3-turbo", bytes: 1_620_000_000), .init(id: "large-v3-turbo-q5_0", bytes: 574_000_000), .init(id: "large-v3", bytes: 3_100_000_000)]
 }
+struct ModelReceipt: Codable, Equatable, Sendable {
+    let bytes:Int64
+    let sha256:String
+    var valid:Bool { bytes>1_000_000 && sha256.count==64 && sha256.allSatisfy({$0.isASCII && $0.isHexDigit}) }
+    func accepts(size:Int64) -> Bool { valid && size==bytes }
+}
 actor ModelManager {
     static let shared = ModelManager()
     static var directory: URL { StorageManager.support.appendingPathComponent("Models") }
+    private var downloads:[String:Task<Void,Error>]=[:]
+    private let root:URL
+    init(root:URL=ModelManager.directory) { self.root=root }
+    private func paths(_ id:String) throws -> (WhisperModel,URL,URL) {
+        guard let model=WhisperModel.available.first(where:{$0.id==id}) else { throw ToolkitError.invalid }
+        let target=root.appendingPathComponent(model.filename)
+        return (model,target,target.appendingPathExtension("receipt.json"))
+    }
     func url(_ id: String) throws -> URL {
-        guard let model = WhisperModel.available.first(where: { $0.id == id }) else { throw ToolkitError(.invalid) }
-        let url = Self.directory.appendingPathComponent(model.filename)
-        guard StorageManager.size(url) > 1_000_000 else { throw ToolkitError(.missingModel) }; return url
+        let (model,target,receipt)=try paths(id)
+        let size=StorageManager.size(target)
+        if FileManager.default.fileExists(atPath:receipt.path) {
+            guard let data=try? Data(contentsOf:receipt),let value=try? JSONDecoder().decode(ModelReceipt.self,from:data),value.accepts(size:size) else { throw ToolkitError.verification }
+        } else {
+            // Older versions already verified the downloads, but did not write a receipt.
+            // A clearly truncated legacy model must not be treated as installed.
+            guard size>=model.bytes*9/10,size<=model.bytes*11/10 else { throw ToolkitError.missingModel }
+        }
+        return target
     }
-    func download(_ id: String, progress: @escaping @Sendable (DownloadProgress) -> Void) async throws {
-        guard let model = WhisperModel.available.first(where: { $0.id == id }) else { throw ToolkitError(.invalid) }
-        let directory = try StorageManager.directory(Self.directory)
-        try StorageManager.checkSpace(at: directory, required: model.bytes * 2)
-        // Hugging Face LFS metadata provides a SHA256 object ID; verify actual model bytes.
-        let metadata = URL(string: "https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main?recursive=false&expand=false")!
-        let (data, response) = try await URLSession.shared.data(from: metadata)
-        struct Entry: Decodable { struct LFS: Decodable { var oid: String; var size: Int64 }; var path: String; var lfs: LFS? }
-        guard (response as? HTTPURLResponse)?.statusCode == 200,
-              let item = try JSONDecoder().decode([Entry].self, from: data).first(where: { $0.path == model.filename }),
-              let lfs = item.lfs, lfs.oid.count == 64 else { throw ToolkitError(.verification) }
-        let temporary = try StorageManager.directory(StorageManager.cache.appendingPathComponent("Model-" + UUID().uuidString))
-        defer { try? FileManager.default.removeItem(at: temporary) }
-        let file = try await NativeDownloadEngine().fetch(URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(model.filename)")!, directory: temporary, progress: progress)
-        guard StorageManager.size(file) == lfs.size, try StorageManager.sha256(file) == lfs.oid else { throw ToolkitError(.verification) }
-        let target = directory.appendingPathComponent(model.filename)
-        if FileManager.default.fileExists(atPath: target.path) { _ = try FileManager.default.replaceItemAt(target, withItemAt: file) }
-        else { try FileManager.default.moveItem(at: file, to: target) }
+    func ensure(_ id:String,progress:@escaping @Sendable (DownloadProgress)->Void) async throws -> URL {
+        if let installed=try? url(id) { return installed }
+        try await download(id,progress:progress)
+        try Task.checkCancellation()
+        return try url(id)
     }
-    func remove(_ id: String) throws { try FileManager.default.removeItem(at: url(id)) }
+    func download(_ id:String,progress:@escaping @Sendable (DownloadProgress)->Void) async throws {
+        if let current=downloads[id] { try await current.value;try Task.checkCancellation();return }
+        let task=Task { try await self.performDownload(id,progress:progress) }
+        downloads[id]=task
+        defer { downloads[id]=nil }
+        try await withTaskCancellationHandler { try await task.value } onCancel:{ task.cancel() }
+        try Task.checkCancellation()
+    }
+    private func performDownload(_ id:String,progress:@escaping @Sendable (DownloadProgress)->Void) async throws {
+        let (model,target,receiptURL)=try paths(id)
+        let directory=try StorageManager.directory(root)
+        let metadata=URL(string:"https://huggingface.co/api/models/ggerganov/whisper.cpp/tree/main?recursive=false&expand=false")!
+        let (data,response)=try await URLSession.shared.data(from:metadata)
+        struct Entry:Decodable { struct LFS:Decodable { var oid:String;var size:Int64 };var path:String;var lfs:LFS? }
+        guard (response as? HTTPURLResponse)?.statusCode==200,
+              let item=try JSONDecoder().decode([Entry].self,from:data).first(where:{$0.path==model.filename}),
+              let lfs=item.lfs else { throw ToolkitError.verification }
+        let expected=ModelReceipt(bytes:lfs.size,sha256:lfs.oid.lowercased())
+        guard expected.valid,expected.bytes<=NativeDownloadEngine.maximumBytes else { throw ToolkitError.verification }
+        try StorageManager.checkSpace(at:directory,required:expected.bytes)
+        let staging=directory.appendingPathComponent(".Downloads").appendingPathComponent(id)
+        let identity=staging.appendingPathComponent("model-receipt.json")
+        let previous=(try? Data(contentsOf:identity)).flatMap { try? JSONDecoder().decode(ModelReceipt.self,from:$0) }
+        if previous != expected,FileManager.default.fileExists(atPath:staging.path) { try FileManager.default.removeItem(at:staging) }
+        _ = try StorageManager.directory(staging)
+        try StorageManager.atomicJSON(expected,to:identity)
+        // The same model and immutable digest share the resume directory across retries.
+        let candidates=try FileManager.default.contentsOfDirectory(at:staging,includingPropertiesForKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+        let completed=candidates.first { file in
+            let values=try? file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+            return values?.isRegularFile==true && values?.isSymbolicLink != true && expected.accepts(size:StorageManager.size(file))
+        }
+        let file:URL
+        if let completed { file=completed }
+        else { file=try await NativeDownloadEngine().fetch(URL(string:"https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(model.filename)")!,directory:staging,progress:progress) }
+        try Task.checkCancellation()
+        let verified=try expected.accepts(size:StorageManager.size(file)) && StorageManager.sha256(file)==expected.sha256
+        guard verified else { try? FileManager.default.removeItem(at:staging);throw ToolkitError.verification }
+        // Publish only verified bytes; failed or paused downloads leave the previous model untouched.
+        if FileManager.default.fileExists(atPath:target.path) { _ = try FileManager.default.replaceItemAt(target,withItemAt:file) }
+        else { try FileManager.default.moveItem(at:file,to:target) }
+        try StorageManager.atomicJSON(expected,to:receiptURL)
+        try? FileManager.default.removeItem(at:staging)
+        progress(.init(fraction:1,bytesPerSecond:0,received:expected.bytes,expected:expected.bytes))
+    }
+    func remove(_ id:String) throws {
+        guard downloads[id]==nil else { throw ToolkitError.invalid }
+        let (_,target,receipt)=try paths(id)
+        try FileManager.default.removeItem(at:target)
+        try? FileManager.default.removeItem(at:receipt)
+    }
 }

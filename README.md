@@ -5,7 +5,7 @@
 
 **English** · [Українська](docs/README.uk.md) · [Русский](docs/README.ru.md)
 
-## Smart Toolkit preview - 0.8.0
+## Smart Toolkit preview - 0.8.1
 
 This branch extends CopyBar with private clipboard classification, contextual
 actions, drag/drop, persistent tasks, native processing, Post and local Whisper
@@ -15,6 +15,8 @@ preview does not complete every item in the full specification. Stable 0.6.3
 instructions below refer to the existing release. Build with `zsh scripts/build.sh`.
 
 Click a suggested action to queue it with the displayed defaults, or use its adjacent settings control to customize the job. Direct media file URLs are downloaded natively before processing. Mixed file batches expose only compatible actions.
+
+The first transcription installs the verified Whisper engine and selected model on demand. Model downloads can resume and are checked against LFS size and SHA-256. Recognition is performed locally. A completion popup opens the transcript editor with search, synchronized timestamps, full-text view, copy and export. Saved edits update the JSON source; export regenerates TXT, subtitles and documents from the current text.
 
 Media actions install missing yt-dlp/FFmpeg/FFprobe components on demand after
 an explicit user action; YouTube metadata additionally installs Deno if needed.

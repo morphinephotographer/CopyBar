@@ -1,6 +1,10 @@
+# 0.8.1 build 26 validation status
+
+New regression tests validate model receipt checks, timestamp/search, progress and edited export safety. CI also attempts a real synthetic English speech test; network or voice availability can affect that additional test.
+
 # 0.8.0 build 25 validation status
 
-New deterministic checks cover contextual actions, direct media checkpoint processing, option defaults, duplicate queue feedback and panel geometry. macOS CI validation pending.
+New deterministic checks cover contextual actions, direct media checkpoint processing, option defaults, duplicate queue feedback and panel geometry. macOS CI run 50023858740 passed 45 deterministic and 129 smart checks (174 total).
 
 # 0.7.9 build 24 validation status
 

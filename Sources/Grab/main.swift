@@ -9,6 +9,15 @@ if CommandLine.arguments.contains("--smart-self-test") {
     Task { do { try await runSmartValidation(includeGraphics:false);exit(0) } catch { fputs("\(error.localizedDescription)\n",stderr);exit(1) } }
     dispatchMain()
 }
+if CommandLine.arguments.contains("--speech-smoke") {
+    setbuf(stdout,nil);setbuf(stderr,nil)
+    Task {
+        let root=FileManager.default.temporaryDirectory.appendingPathComponent("CopyBar-SpeechSmoke-"+UUID().uuidString)
+        do { try await runSpeechSmoke(root:root);try? FileManager.default.removeItem(at:root);exit(0) }
+        catch { try? FileManager.default.removeItem(at:root);fputs("SPEECH SMOKE FAILED: \(error.localizedDescription)\n",stderr);exit(1) }
+    }
+    dispatchMain()
+}
 if let path=Bundle.main.object(forInfoDictionaryKey:"CopyBarValidationOutput") as? String {
     MainActor.assumeIsolated {
         let app=NSApplication.shared

@@ -24,6 +24,9 @@ enum SuggestionLayout {
     static let shared=SmartWindows()
     private var windows:[String:NSWindow]=[:]
     private var panel:NSPanel?
+    private var completionPanel:NSPanel?
+    private var completionExpiry:Task<Void,Never>?
+    private var completionGeneration=UUID()
     private var panelScreen:CGRect?
     private var expiry:Task<Void,Never>?
     private var hovered=false,interacting=false
@@ -60,17 +63,54 @@ enum SuggestionLayout {
         expiry?.cancel();expiry=nil;generation=UUID();hovered=false;interacting=false
         panel?.orderOut(nil);panel?.contentView=nil;panel=nil;panelScreen=nil
     }
-    private func show<V:View>(_ key:String,title:String,size:CGSize,view:V) {
+    private func show<V:View>(_ key:String,title:String,size:CGSize,view:V,reuse:Bool=false) {
+        if reuse,let existing=windows[key] { existing.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true);return }
         let window=windows[key] ?? NSWindow(contentRect:CGRect(origin:.zero,size:size),styleMask:[.titled,.closable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
         window.title=title;window.titlebarAppearsTransparent=true;window.isReleasedWhenClosed=false;window.contentView=NSHostingView(rootView:view);window.setContentSize(size);window.minSize=CGSize(width:340,height:300);window.center();windows[key]=window
         window.makeKeyAndOrderFront(nil);NSApp.activate(ignoringOtherApps:true)
     }
     func tasks() { show("tasks",title:"CopyBar · "+S.tasks,size:CGSize(width:580,height:520),view:SmartTasksView()) }
     func settings() { show("smart",title:"CopyBar · "+S.smart,size:CGSize(width:480,height:640),view:SmartPreferencesView()) }
-    func dependencies() { show("dependencies",title:S.models,size:CGSize(width:560,height:600),view:DependenciesView()) }
+    func dependencies() { show("dependencies",title:S.models,size:CGSize(width:560,height:600),view:DependenciesView(),reuse:true) }
     func transcript(_ file:URL) {
-        guard StorageManager.size(file)<32*1024*1024,let data=try? Data(contentsOf:file),let transcript=try? JSONDecoder().decode(Transcript.self,from:data) else { NSWorkspace.shared.open(file);return }
-        show("transcript",title:tr("Transcription","Транскрипция","Транскрипція"),size:CGSize(width:720,height:620),view:TranscriptEditor(transcript:transcript,file:file))
+        guard let transcript=try? Transcript.load(file) else { NSWorkspace.shared.open(file);return }
+        show("transcript:"+file.standardizedFileURL.path,title:tr("Transcription","Транскрипция","Транскрипція"),size:CGSize(width:740,height:640),view:TranscriptEditor(transcript:transcript,file:file),reuse:true)
+    }
+    private func dismissCompletion() {
+        completionExpiry?.cancel();completionExpiry=nil;completionGeneration=UUID()
+        completionPanel?.orderOut(nil);completionPanel?.contentView=nil;completionPanel=nil
+    }
+    private func expireCompletion(_ stamp:UUID) {
+        completionExpiry?.cancel()
+        completionExpiry=Task {
+            try? await Task.sleep(for:.seconds(12))
+            guard !Task.isCancelled,completionGeneration==stamp else { return }
+            dismissCompletion()
+        }
+    }
+    func transcriptionCompleted(_ job:JobRecord) {
+        let files=job.transcriptFiles.filter { FileManager.default.fileExists(atPath:$0.path) }
+        guard (UserDefaults.standard.object(forKey:"smartSpeechCompletion") as? Bool ?? true),!files.isEmpty,
+              let screen=(NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main)?.visibleFrame else { return }
+        dismissCompletion();let stamp=completionGeneration
+        let width=min(360,max(1,screen.width-24)),height=min(138,max(1,screen.height-24))
+        let top=CGRect(x:screen.maxX-width-12,y:screen.maxY-height-12,width:width,height:height)
+        var frame=top
+        if let panel,panel.frame.intersects(top) {
+            let below=panel.frame.minY-height-10
+            frame.origin.y=below>=screen.minY+12 ? below:top.minY
+            if frame.intersects(panel.frame) { frame.origin.x=max(screen.minX+12,panel.frame.minX-width-10) }
+            // Do not cover a panel the user is actively configuring on a cramped display.
+            if frame.intersects(panel.frame) { return }
+        }
+        let window=SuggestionPanel(contentRect:frame,styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        window.backgroundColor = .clear;window.isOpaque=false;window.hasShadow=true;window.level = .floating;window.hidesOnDeactivate=false
+        window.becomesKeyOnlyIfNeeded=true;window.isReleasedWhenClosed=false;window.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
+        window.contentView=NSHostingView(rootView:SpeechCompletionView(files:files,onOpen:{ [weak self] file in self?.dismissCompletion();self?.transcript(file) },onTasks:{ [weak self] in self?.dismissCompletion();self?.tasks() },onClose:{ [weak self] in self?.dismissCompletion() },onHover:{ [weak self] hovering in
+            guard let self,self.completionGeneration==stamp else { return }
+            if hovering { self.completionExpiry?.cancel() } else { self.expireCompletion(stamp) }
+        }))
+        completionPanel=window;window.orderFrontRegardless();expireCompletion(stamp)
     }
     func importFiles() {
         let chooser=NSOpenPanel();chooser.canChooseFiles=true;chooser.canChooseDirectories=true;chooser.allowsMultipleSelection=true
@@ -205,7 +245,9 @@ private struct SmartSuggestionView:View {
         switch action {
         case .video,.smallVideo:return value.format.uppercased()+" · "+String(value.maxHeight)+"p"
         case .audio,.extractAudio:return value.format.uppercased()+" · "+String(value.bitrate)+" kbps"
-        case .transcribe,.lecture,.podcast:return value.model
+        case .transcribe,.lecture,.podcast:
+            if let model=WhisperModel.available.first(where:{$0.id==value.model}),StorageManager.size(ModelManager.directory.appendingPathComponent(model.filename))<model.bytes*9/10 { return model.id+" · "+ByteCountFormatter.string(fromByteCount:model.bytes,countStyle:.file) }
+            return value.model
         case .convert,.createArchive:return value.format.uppercased()
         case .resize:return String(value.width)+" px"
         case .compress:return kind == .image ? (value.format.isEmpty ? String(value.quality)+"%":value.format.uppercased()):value.preset.title
@@ -255,8 +297,9 @@ struct SmartOptionsView:View {
         VStack(alignment:.leading,spacing:12) {
             Label(action.title,systemImage:action.symbol).font(.headline)
             if speech {
-                Picker(tr("Model","Модель","Модель"),selection:$options.model) { ForEach(WhisperModel.available) { Text($0.id).tag($0.id) } }
+                Picker(tr("Model","Модель","Модель"),selection:$options.model) { ForEach(WhisperModel.available) { Text($0.id+" · "+ByteCountFormatter.string(fromByteCount:$0.bytes,countStyle:.file)).tag($0.id) } }
                 Picker(S.language,selection:$options.language) { Text(S.automatic).tag("auto");Text("English").tag("en");Text("Українська").tag("uk");Text("Русский").tag("ru") }
+                Text(tr("First use downloads the selected model and engine. Recognition runs locally.","При первом запуске загружаются выбранная модель и движок. Распознавание работает локально.","Під час першого запуску завантажуються обрана модель і рушій. Розпізнавання працює локально.")).font(.caption).foregroundStyle(.secondary)
                 Toggle(tr("Hardware acceleration","Аппаратное ускорение","Апаратне прискорення"),isOn:$options.hardware)
             } else if action == .video {
                 Picker(tr("Container","Контейнер","Контейнер"),selection:$options.format) { Text("MP4").tag("mp4");Text("MKV").tag("mkv") }
@@ -328,7 +371,10 @@ struct SmartTasksView:View {
                             if !job.outputs.isEmpty {
                                 Menu(tr("Results","Результаты","Результати")) { ForEach(job.outputs,id:\.self) { file in Button(file.lastPathComponent) { if job.speech && file.pathExtension=="json" { SmartWindows.shared.transcript(file) } else { NSWorkspace.shared.open(file) } } } }
                                 Button { NSWorkspace.shared.activateFileViewerSelecting(job.outputs) } label:{ Image(systemName:"folder") }
-                                if job.speech,let txt=job.outputs.first(where:{$0.pathExtension=="txt"}) { Button { copy(txt) } label:{ Image(systemName:"doc.on.doc") }.help(S.copy) }
+                                if let transcript=job.transcriptFiles.first {
+                                    Button { SmartWindows.shared.transcript(transcript) } label:{ Label(tr("Open text","Открыть текст","Відкрити текст"),systemImage:"text.bubble") }
+                                    Button { if let value=try? Transcript.load(transcript) { copyTextToClipboard(value.text) } } label:{ Image(systemName:"doc.on.doc") }.help(S.copy)
+                                }
                             }
                         }.font(.caption).buttonStyle(.bordered)
                     }.padding(.vertical,8)
@@ -347,6 +393,7 @@ struct SmartPreferencesView:View {
     @AppStorage("smartAudio") private var audio=true
     @AppStorage("smartCompression") private var compression=true
     @AppStorage("smartTranscription") private var transcription=true
+    @AppStorage("smartSpeechCompletion") private var speechCompletion=true
     @AppStorage("smartDrop") private var drop=true
     @AppStorage("smartHardware") private var hardware=true
     @AppStorage("smartCleanup") private var cleanup=true
@@ -368,6 +415,7 @@ struct SmartPreferencesView:View {
                 Toggle(tr("Audio extraction","Извлечение аудио","Витягування аудіо"),isOn:$audio)
                 Toggle(tr("Compression","Сжатие","Стиснення"),isOn:$compression)
                 Toggle(tr("Local transcription","Локальная транскрипция","Локальна транскрипція"),isOn:$transcription)
+                Toggle(tr("Transcription completion popup","Уведомление о готовом тексте","Сповіщення про готовий текст"),isOn:$speechCompletion).disabled(!transcription)
                 Toggle(tr("Drag & drop","Перетягивание файлов","Перетягування файлів"),isOn:$drop)
             }
             Section(tr("Processing & export","Обработка и экспорт","Обробка та експорт")) {
@@ -381,7 +429,7 @@ struct SmartPreferencesView:View {
                 Text(folder).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
             }
             Section(S.models) {
-                Picker(tr("Default model","Модель по умолчанию","Модель за замовчуванням"),selection:$model) { ForEach(WhisperModel.available) { Text($0.id).tag($0.id) } }
+                Picker(tr("Default model","Модель по умолчанию","Модель за замовчуванням"),selection:$model) { ForEach(WhisperModel.available) { Text($0.id+" · "+ByteCountFormatter.string(fromByteCount:$0.bytes,countStyle:.file)).tag($0.id) } }
                 Picker(S.language,selection:$language) { Text(S.automatic).tag("auto");Text("English").tag("en");Text("Українська").tag("uk");Text("Русский").tag("ru") }
                 Button(S.models) { SmartWindows.shared.dependencies() }
             }
@@ -401,7 +449,7 @@ struct DependenciesView:View {
     @LocalState private var message=""
     var body:some View {
         VStack(alignment:.leading,spacing:12) {
-            Text(S.models).font(.title2.weight(.semibold))
+            HStack { Text(S.models).font(.title2.weight(.semibold));Spacer();Button { Task { await refresh() } } label:{ Image(systemName:"arrow.clockwise") }.help(tr("Refresh","Обновить список","Оновити список")).disabled(busy != nil) }
             Text(tr("Install only the tools you need. File processing stays local.","Устанавливайте только нужные инструменты. Обработка файлов выполняется локально.","Установлюйте лише потрібні інструменти. Обробка файлів відбувається локально.")).font(.caption).foregroundStyle(.secondary)
             ScrollView {
                 VStack(spacing:12) {
@@ -416,7 +464,7 @@ struct DependenciesView:View {
                     ForEach(WhisperModel.available) { model in
                         HStack {
                             VStack(alignment:.leading) { Text("Whisper "+model.id);Text(ByteCountFormatter.string(fromByteCount:model.bytes,countStyle:.file)).font(.caption).foregroundStyle(.secondary) };Spacer()
-                            if installed[model.id] != nil { Button(tr("Delete","Удалить","Видалити")) { run(model.id) { try await ModelManager.shared.remove(model.id) } }.disabled(busy != nil || tasks.activeCount>0) }
+                            if installed[model.id] != nil { Text(tr("Installed","Установлена","Встановлена")).font(.caption).foregroundStyle(.secondary);Button(tr("Delete","Удалить","Видалити")) { run(model.id) { try await ModelManager.shared.remove(model.id) } }.disabled(busy != nil || tasks.activeCount>0) }
                             else { Button(tr("Download","Скачать","Завантажити")) { run(model.id) { try await ModelManager.shared.download(model.id) { p in Task { @MainActor in fraction=p.fraction } } } }.disabled(busy != nil) }
                         }
                     }
@@ -426,41 +474,118 @@ struct DependenciesView:View {
             if !message.isEmpty { Text(message).font(.caption).foregroundStyle(.red) }
         }.padding(20).background(.ultraThinMaterial).task { await refresh() }
     }
-    private func run(_ name:String,action:@escaping @MainActor () async throws -> Void) { busy=name;message="";fraction=0;operation=Task { do { try await action() } catch { message=error.localizedDescription };busy=nil;await refresh() } }
+    private func run(_ name:String,action:@escaping @MainActor () async throws -> Void) { busy=name;message="";fraction=0;operation=Task { do { try await action() } catch is CancellationError { message="" } catch { message=error.localizedDescription };busy=nil;await refresh() } }
     private func refresh() async {
         var values:[String:String]=[:]
         for engine in EngineDependency.allCases { if let version=await DependencyManager.shared.version(engine) { values[engine.rawValue]=version } }
         for model in WhisperModel.available { if (try? await ModelManager.shared.url(model.id)) != nil { values[model.id]="installed" } };installed=values
     }
 }
+@MainActor private func copyTextToClipboard(_ text:String) {
+    let board=NSPasteboard.general;board.clearContents();board.setString(text,forType:.string);ClipboardMonitor.shared.suppressCurrentWrite()
+}
+
+private struct SpeechCompletionView:View {
+    let files:[URL]
+    let onOpen:(URL)->Void
+    let onTasks:()->Void
+    let onClose:()->Void
+    let onHover:(Bool)->Void
+    @AppStorage("appTheme") private var theme="system"
+    var body:some View {
+        VStack(alignment:.leading,spacing:10) {
+            HStack {
+                Image(systemName:"checkmark.circle.fill").foregroundStyle(Color.accentColor)
+                Text(tr("Transcription complete","Транскрипция завершена","Транскрипцію завершено")).font(.system(size:14,weight:.semibold)).lineLimit(1)
+                Spacer()
+                Button(action:onClose) { Image(systemName:"xmark") }.buttonStyle(.plain).accessibilityLabel(S.close)
+            }
+            Text(files.count==1 ? tr("Your text is ready","Текст готов","Текст готовий"):String(files.count)+" "+tr("transcripts ready","готовых транскрипций","готових транскрипцій")).font(.caption).foregroundStyle(.secondary)
+            HStack {
+                if let file=files.first {
+                    Button(tr("Open text","Открыть текст","Відкрити текст")) { onOpen(file) }.buttonStyle(.borderedProminent)
+                    if files.count==1 { Button { if let value=try? Transcript.load(file) { copyTextToClipboard(value.text) };onClose() } label:{ Image(systemName:"doc.on.doc") }.help(S.copy) }
+                }
+                Spacer()
+                Button(S.tasks,action:onTasks).buttonStyle(.plain)
+            }
+        }.padding(15).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.center).modifier(GlassPanel(radius:22)).clipShape(RoundedRectangle(cornerRadius:22)).onHover(perform:onHover)
+        .preferredColorScheme(theme=="dark" ? .dark:theme=="light" ? .light:nil)
+    }
+}
+
 struct TranscriptEditor:View {
     @LocalState var transcript:Transcript
     let file:URL
     @LocalState private var saving=false
-    @LocalState private var saved=false
+    @LocalState private var savedText:String?
     @LocalState private var player:AVPlayer?
     @LocalState private var error=""
+    @LocalState private var query=""
+    @LocalState private var plain=false
+    private var dirty:Bool { savedText != transcript.text }
     var body:some View {
-        VStack(spacing:10) {
-            HStack { Text(tr("Transcription","Транскрипция","Транскрипція")).font(.title2.weight(.semibold));Spacer();Button(saved ? tr("Saved","Сохранено","Збережено"):S.save) { save() }.disabled(saving).keyboardShortcut("s",modifiers:.command);Button(S.copy) { copy(transcript.text) };Menu(tr("Export","Экспорт","Експорт")) { ForEach(["txt","srt","vtt","md","json","docx","pdf"],id:\.self) { format in Button(format.uppercased()) { export(format) } } } }
-            if let player { VideoPlayer(player:player).frame(height:80) }
-            List($transcript.segments) { $segment in
-                VStack(alignment:.leading) {
-                    HStack { Button(Transcript.timestamp(segment.start,separator:".")) { player?.seek(to:CMTime(seconds:segment.start,preferredTimescale:1000));player?.play() }.buttonStyle(.plain).disabled(player==nil);Spacer();Button { copy(segment.text) } label:{ Image(systemName:"doc.on.doc") }.buttonStyle(.plain) }.font(.caption).foregroundStyle(.secondary)
-                    TextEditor(text:$segment.text).font(.system(size:14)).frame(minHeight:55)
-                }.padding(.vertical,5)
-            }.listStyle(.plain)
+        VStack(spacing:12) {
+            HStack {
+                VStack(alignment:.leading,spacing:2) {
+                    Text(tr("Transcription","Транскрипция","Транскрипція")).font(.title2.weight(.semibold))
+                    Text(transcript.source.lastPathComponent).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                };Spacer()
+                Button(dirty ? S.save:tr("Saved","Сохранено","Збережено")) { save() }.disabled(saving || !dirty).keyboardShortcut("s",modifiers:.command)
+                Button(S.copy) { copyTextToClipboard(transcript.text) }
+                Menu(tr("Export","Экспорт","Експорт")) { ForEach(["txt","srt","vtt","md","json","docx","pdf"],id:\.self) { format in Button(format.uppercased()) { export(format) } } }
+            }
+            if let player { VideoPlayer(player:player).frame(height:84) }
+            HStack(spacing:12) {
+                Text(transcript.language.uppercased()).font(.caption.weight(.semibold))
+                Text(Transcript.timestamp(transcript.duration,separator:".")).monospacedDigit()
+                Text(String(transcript.wordCount)+" "+tr("words","слов","слів"))
+                Spacer()
+                Picker("",selection:$plain) { Text(tr("Segments","Фрагменты","Фрагменти")).tag(false);Text(tr("Full text","Весь текст","Весь текст")).tag(true) }.pickerStyle(.segmented).frame(maxWidth:220)
+            }.font(.caption).foregroundStyle(.secondary)
+            if plain {
+                ScrollView { Text(transcript.text).font(.system(size:14)).textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading).padding(8) }.frame(maxWidth:.infinity,maxHeight:.infinity)
+            } else {
+                HStack { Image(systemName:"magnifyingglass");TextField(tr("Find in transcript","Поиск в тексте","Пошук у тексті"),text:$query).textFieldStyle(.plain);if !query.isEmpty { Button { query="" } label:{ Image(systemName:"xmark.circle.fill") }.buttonStyle(.plain).help(tr("Clear search","Очистить поиск","Очистити пошук")) } }.padding(8).background(.primary.opacity(0.05),in:RoundedRectangle(cornerRadius:8))
+                let matches=transcript.matchingIndices(query)
+                if matches.isEmpty { Text(tr("No matches","Ничего не найдено","Нічого не знайдено")).font(.callout).foregroundStyle(.secondary).frame(maxWidth:.infinity,maxHeight:.infinity) }
+                else {
+                    List(matches,id:\.self) { index in
+                        VStack(alignment:.leading,spacing:5) {
+                            HStack {
+                                Button(Transcript.timestamp(transcript.segments[index].start,separator:".")) { player?.seek(to:CMTime(seconds:transcript.segments[index].start,preferredTimescale:1000));player?.play() }.buttonStyle(.plain).disabled(player==nil)
+                                Spacer()
+                                Button { copyTextToClipboard(transcript.segments[index].text) } label:{ Image(systemName:"doc.on.doc") }.buttonStyle(.plain)
+                            }.font(.caption).foregroundStyle(.secondary)
+                            TextEditor(text:$transcript.segments[index].text).font(.system(size:14)).frame(minHeight:55)
+                        }.padding(.vertical,5)
+                    }.listStyle(.plain)
+                }
+            }
             if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red) }
-        }.padding(20).background(.ultraThinMaterial).onChange(of:transcript.text) { _,_ in saved=false }.onAppear { if FileManager.default.fileExists(atPath:transcript.source.path) { player=AVPlayer(url:transcript.source) } }.onDisappear { player?.pause();player?.replaceCurrentItem(with:nil);player=nil }
+            HStack {
+                if dirty { Text(tr("Unsaved changes","Несохранённые изменения","Незбережені зміни")).foregroundStyle(.secondary) }
+                else { Text(tr("Export uses the current text and timestamps.","Экспорт использует текущий текст и таймкоды.","Експорт використовує поточний текст і таймкоди.")).foregroundStyle(.secondary) }
+                Spacer()
+            }.font(.caption)
+        }.padding(20).background(.ultraThinMaterial).onAppear {
+            if savedText==nil { savedText=transcript.text }
+            if FileManager.default.fileExists(atPath:transcript.source.path) { player=AVPlayer(url:transcript.source) }
+        }.onDisappear { player?.pause();player?.replaceCurrentItem(with:nil);player=nil }
     }
     private func save() {
-        let snapshot=transcript;saving=true;saved=false;error=""
+        let snapshot=transcript;saving=true;error=""
         Task {
-            do { try await Task.detached { try TranscriptExporter.saveEdits(snapshot,to:file) }.value;saved=true }
+            do { try await Task.detached { try TranscriptExporter.saveEdits(snapshot,to:file) }.value;savedText=snapshot.text }
             catch { self.error=error.localizedDescription }
             saving=false
         }
     }
-    private func copy(_ text:String) { let board=NSPasteboard.general;board.clearContents();board.setString(text,forType:.string);ClipboardMonitor.shared.suppressCurrentWrite() }
-    private func export(_ format:String) { let chooser=NSSavePanel();chooser.nameFieldStringValue="Transcript."+format;if chooser.runModal() == .OK,let file=chooser.url { let snapshot=transcript;Task { do { try await Task.detached { try TranscriptExporter.export(snapshot,format:format,to:file) }.value } catch { self.error=error.localizedDescription } } } }
+    private func export(_ format:String) {
+        let chooser=NSSavePanel();chooser.nameFieldStringValue=file.deletingPathExtension().lastPathComponent+"."+format
+        if chooser.runModal() == .OK,let destination=chooser.url {
+            let snapshot=transcript;error=""
+            Task { do { try await Task.detached { try TranscriptExporter.export(snapshot,format:format,to:destination) }.value } catch { self.error=error.localizedDescription } }
+        }
+    }
 }

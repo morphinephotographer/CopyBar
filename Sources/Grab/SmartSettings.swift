@@ -3,7 +3,7 @@ import Foundation
 enum SmartPreferences {
     static let defaults: [String: Any] = [
         "smartEnabled": true, "smartFloating": true, "smartDuration": 6.0, "smartMedia": true,
-        "smartAudio": true, "smartCompression": true, "smartTranscription": true, "smartDrop": true,
+        "smartAudio": true, "smartCompression": true, "smartTranscription": true, "smartSpeechCompletion": true, "smartDrop": true,
         "smartHardware": true, "smartVideoFormat": "mp4", "smartAudioFormat": "m4a",
         "smartPreset": "balanced", "smartModel": "small", "smartLanguage": "auto", "smartParallel": 2,
         "smartCleanup": true, "smartUpdates": false,
