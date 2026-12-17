@@ -41,6 +41,17 @@ func runTranscriptionValidation(root:URL,logger:@escaping @Sendable(String)->Voi
     try check(!FileManager.default.fileExists(atPath:modelFile.path) && !FileManager.default.fileExists(atPath:modelFile.appendingPathExtension("receipt.json").path),"model removal clears receipt")
     let streamed=try await ProcessRunner.run(URL(fileURLWithPath:"/usr/bin/printf"),["%s",String(repeating:"a",count:10000)],maxOutput:1,captureOutput:false)
     try check(streamed.data.isEmpty,"long subprocess output can be drained without retention or overflow")
+    let launchProbe=SpeechProgress()
+    let sleeping=Task {
+        try await ProcessRunner.run(URL(fileURLWithPath:"/bin/sleep"),["30"],onLaunch:{ launchProbe.markLaunched() })
+    }
+    defer { sleeping.cancel() }
+    let clock=ContinuousClock(),launchDeadline=clock.now.advanced(by:.seconds(5))
+    while !launchProbe.didLaunch && clock.now<launchDeadline { try await Task.sleep(for:.milliseconds(50)) }
+    let launched=launchProbe.didLaunch,cancelledAt=clock.now
+    sleeping.cancel()
+    do { _ = try await sleeping.value;throw GrabError.message("FAIL: launched child process was not cancelled") }
+    catch is CancellationError { try check(launched && clock.now-cancelledAt < .seconds(8),"launched subprocess cancels promptly without depending on output") }
     let editedURL=root.appendingPathComponent("Edited.json")
     var edited=transcript;edited.segments[0].text="Виправлений текст"
     try TranscriptExporter.saveEdits(edited,to:editedURL)

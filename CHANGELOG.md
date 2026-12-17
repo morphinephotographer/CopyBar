@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.5 preview (build 30)
+
+- Verify long Whisper cancellation after actual process launch, without depending on progress text.
+- Add a bounded cancellation regression for a running child process.
+- Offer an opt-in Turbo Q5 + Metal recommendation on Apple silicon, clearer language guidance, and readable reported language in the editor. Existing defaults remain unchanged.
+
 ## 0.8.4 preview (build 29)
 
 - Journal regular-file export destinations before rename; recover already-published bytes after interruption without duplicate output.

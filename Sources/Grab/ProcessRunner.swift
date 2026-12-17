@@ -27,7 +27,7 @@ struct ProcessOutput: Sendable { var data: Data; var status: Int32 }
 enum ProcessRunner {
     // No shell expansion; each argument remains a single argv element.
     static func run(_ executable: URL, _ arguments: [String], directory: URL? = nil,
-                    maxOutput: Int = 4 * 1024 * 1024,captureOutput:Bool=true, progress: @escaping @Sendable (String) -> Void = { _ in }) async throws -> ProcessOutput {
+                    maxOutput: Int = 4 * 1024 * 1024,captureOutput:Bool=true, onLaunch: @escaping @Sendable () -> Void = {}, progress: @escaping @Sendable (String) -> Void = { _ in }) async throws -> ProcessOutput {
         let control = ProcessControl()
         let result: ProcessOutput = try await withTaskCancellationHandler {
             try Task.checkCancellation()
@@ -45,6 +45,7 @@ enum ProcessRunner {
                     child.standardInput = FileHandle.nullDevice
                     do {
                         try control.launch(child)
+                        onLaunch()
                         let group = DispatchGroup()
                         let buffer = OutputBuffer(limit: maxOutput)
                         for (pipe, stdout) in [(out, true), (err, false)] {

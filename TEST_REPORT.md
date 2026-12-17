@@ -1,6 +1,19 @@
+# 0.8.5 build 30 validation status
+
+Pending macOS CI. New tests synchronize cancellation on actual CLI launch (not progress text), require clean output and bounded cancellation latency, and independently exercise a running child process. Model and language recommendations are opt-in; no claim of fixed automatic detection.
+
+Local M1 Pro / 16 GB observation (build 28, one synthetic 31.07-second English clip, four successful nonempty transcripts):
+
+| Model | CPU wall time | Metal wall time | CPU RSS | Metal RSS |
+| --- | ---: | ---: | ---: | ---: |
+| small-q5_1 | 12.67 s | 1.87 s | 539 MB | 495 MB |
+| large-v3-turbo-q5_0 | 14.79 s | 3.21 s | 906 MB | 839 MB |
+
+Metal engine logs confirmed the GPU backend. Single-pass timing (including startup) is not a quality comparison or a measurement of total system/GPU memory. Real multilingual recordings, repeated benchmarks and manual GUI verification remain necessary.
+
 # 0.8.4 build 29 validation status
 
-New regular-file export journal regression tests simulate a crash after rename, edited user destination, and restoring a missing output at its recorded path. Directory exports do not yet have recursive journal identity. Compare small-q5_1 and large-v3-turbo-q5_0 independently even if a language check fails; non-blocking expanded suite, English smoke required. Results pending.
+New regular-file export journal regression tests simulate a crash after rename, edited user destination, and restoring a missing output at its recorded path. Directory exports do not yet have recursive journal identity. Compare small-q5_1 and large-v3-turbo-q5_0 independently even if a language check fails; non-blocking expanded suite, English smoke required. CI 50079070173 passed 196 deterministic checks, English inference and package verification. Extended suite: explicit UK/RU WER 46.2%/30.8% for small Q5 and 30.8%/7.7% for Turbo Q5; auto UK misidentified Czech (small) or Polish (Turbo), while auto RU matched explicit WER. Long cancellation test did not establish cancellation because its progress-text barrier did not trigger before completion.
 
 # 0.8.3 build 28 validation status
 

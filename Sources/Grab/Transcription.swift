@@ -61,7 +61,7 @@ enum WhisperEngine {
         guard let range=line.range(of:"progress ="),let percent=line[range.upperBound...].firstIndex(of:"%"),let value=Double(line[range.upperBound..<percent].trimmingCharacters(in:.whitespaces)),value.isFinite,(0...100).contains(value) else { return nil }
         return value/100
     }
-    static func transcribe(_ source:URL,options:ActionOptions,into directory:URL,progress:@escaping @Sendable(Double)->Void) async throws -> [URL] {
+    static func transcribe(_ source:URL,options:ActionOptions,into directory:URL,onInferenceStart:@escaping @Sendable()->Void = {},progress:@escaping @Sendable(Double)->Void) async throws -> [URL] {
         _ = try options.validated()
         let engine=try await MediaDownloadEngine.ensure(.whisper)
         try Task.checkCancellation()
@@ -85,7 +85,7 @@ enum WhisperEngine {
         let base=work.appendingPathComponent("Raw")
         var args=["--model",model.path,"--file",pcm.path,"--language",options.language,"--output-json","--output-file",base.path,"--print-progress"]
         if !options.hardware { args.append("--no-gpu") }
-        _ = try await ProcessRunner.run(engine,args,directory:engine.deletingLastPathComponent(),maxOutput:256*1024,captureOutput:false) { line in
+        _ = try await ProcessRunner.run(engine,args,directory:engine.deletingLastPathComponent(),maxOutput:256*1024,captureOutput:false,onLaunch:{ progress(0.4);onInferenceStart() }) { line in
             if let fraction=Self.progressFraction(line) { progress(0.4+fraction*0.59) }
         }
         try Task.checkCancellation()

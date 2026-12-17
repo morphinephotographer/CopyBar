@@ -299,7 +299,12 @@ struct SmartOptionsView:View {
             if speech {
                 Picker(tr("Model","Модель","Модель"),selection:$options.model) { ForEach(WhisperModel.available) { Text($0.id+" · "+ByteCountFormatter.string(fromByteCount:$0.bytes,countStyle:.file)).tag($0.id) } }
                 Picker(S.language,selection:$options.language) { Text(S.automatic).tag("auto");Text("English").tag("en");Text("Українська").tag("uk");Text("Русский").tag("ru") }
-                Text(tr("Whisper is built in. Only the selected model downloads. For more reliable recognition, choose the known language.","Whisper встроен. Загружается только выбранная модель. Для более точного распознавания укажите язык записи.","Whisper вбудовано. Завантажується лише обрана модель. Для точнішого розпізнавання вкажіть мову запису.")).font(.caption).foregroundStyle(.secondary)
+                Text(tr("Only the selected model downloads. For Ukrainian or Russian, choose the language explicitly: Auto can misidentify short recordings.","Скачивается только выбранная модель. Для украинской и русской речи лучше указать язык явно: автоопределение иногда ошибается на коротких записях.","Завантажується лише обрана модель. Для української та російської мови краще вказати мову явно: автовизначення іноді помиляється на коротких записах.")).font(.caption).foregroundStyle(.secondary)
+                #if arch(arm64)
+                if options.model != "large-v3-turbo-q5_0" || !options.hardware {
+                    Button(tr("Recommended on Apple silicon: Turbo + Metal","Рекомендуем для Apple silicon: Turbo + Metal","Рекомендуємо для Apple silicon: Turbo + Metal")) { options.model="large-v3-turbo-q5_0";options.hardware=true }.font(.caption)
+                }
+                #endif
                 Toggle(tr("Hardware acceleration","Аппаратное ускорение","Апаратне прискорення"),isOn:$options.hardware)
             } else if action == .video {
                 Picker(tr("Container","Контейнер","Контейнер"),selection:$options.format) { Text("MP4").tag("mp4");Text("MKV").tag("mkv") }
@@ -431,6 +436,12 @@ struct SmartPreferencesView:View {
             Section(S.models) {
                 Picker(tr("Default model","Модель по умолчанию","Модель за замовчуванням"),selection:$model) { ForEach(WhisperModel.available) { Text($0.id+" · "+ByteCountFormatter.string(fromByteCount:$0.bytes,countStyle:.file)).tag($0.id) } }
                 Picker(S.language,selection:$language) { Text(S.automatic).tag("auto");Text("English").tag("en");Text("Українська").tag("uk");Text("Русский").tag("ru") }
+                Text(tr("For Ukrainian and Russian, selecting the language explicitly can improve recognition.","Для украинского и русского языка лучше выбрать язык записи явно.","Для української та російської мови краще обрати мову запису явно.")).font(.caption).foregroundStyle(.secondary)
+                #if arch(arm64)
+                if model != "large-v3-turbo-q5_0" {
+                    Button(tr("Use recommended Turbo model","Выбрать рекомендованную модель Turbo","Обрати рекомендовану модель Turbo")) { model="large-v3-turbo-q5_0" }
+                }
+                #endif
                 Button(S.models) { SmartWindows.shared.dependencies() }
             }
             Section(tr("Privacy exceptions","Исключения приватности","Винятки приватності")) {
@@ -541,7 +552,7 @@ struct TranscriptEditor:View {
             }
             if let player { VideoPlayer(player:player).frame(height:84) }
             HStack(spacing:12) {
-                Text(transcript.language.uppercased()).font(.caption.weight(.semibold))
+                Text(Locale.current.localizedString(forLanguageCode:transcript.language) ?? transcript.language.uppercased()).font(.caption.weight(.semibold)).help(tr("Language reported by Whisper","Язык, определённый Whisper","Мова, визначена Whisper"))
                 Text(Transcript.timestamp(transcript.duration,separator:".")).monospacedDigit()
                 Text(String(transcript.wordCount)+" "+tr("words","слов","слів"))
                 Spacer()

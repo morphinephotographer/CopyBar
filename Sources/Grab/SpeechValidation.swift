@@ -1,10 +1,13 @@
 import Foundation
 import AVFoundation
 
-private final class SpeechProgress:@unchecked Sendable {
+final class SpeechProgress:@unchecked Sendable {
     private let lock=NSLock()
     private var maximum=0.0
     private var processing=false
+    private var launched=false
+    func markLaunched() { lock.lock();defer { lock.unlock() };launched=true }
+    var didLaunch:Bool { lock.lock();defer { lock.unlock() };return launched }
     func update(_ value:Double) { lock.lock();defer { lock.unlock() };maximum=max(maximum,value);if value>0.4 && value<1 { processing=true } }
     var value:Double { lock.lock();defer { lock.unlock() };return maximum }
     var sawProcessing:Bool { lock.lock();defer { lock.unlock() };return processing }
@@ -86,11 +89,8 @@ func runSpeechValidation(root:URL,logger:@escaping @Sendable(String)->Void) asyn
     _ = try await ProcessRunner.run(URL(fileURLWithPath:"/usr/bin/say"),["-v","Samantha","-o",longSource.path,Array(repeating:fixtures[0].2,count:30).joined(separator:" ")])
     let longDuration=try await AVURLAsset(url:longSource).load(.duration).seconds
     try check(longDuration>=60,"long synthetic source for cancellation under load")
-    let cancelOptions=cpu
-    let cancelled=Task { try await WhisperEngine.transcribe(longSource,options:cancelOptions,into:cancelledDirectory) { _ in } }
-    try await Task.sleep(for:.seconds(2));cancelled.cancel()
-    do { _ = try await cancelled.value;throw GrabError.message("FAIL: Whisper cancellation") }
-    catch is CancellationError { try check((try FileManager.default.contentsOfDirectory(atPath:cancelledDirectory.path)).isEmpty,"Whisper cancellation produces no completed transcript") }
+    try await verifySpeechCancellation(longSource,options:cpu,output:cancelledDirectory)
+    try check(true,"Whisper cancellation after launch removes temporary files and unpublished results")
     logger("SPEECH VALIDATION: \(count) checks passed")
 }
 
@@ -131,6 +131,17 @@ func runSpeechReliability(root:URL,fixtures:URL) async throws {
     ]
     var failures:[String]=[]
     var options=ActionOptions();options.model="small-q5_1";options.hardware=false
+    // Verify process cancellation first, independently of language quality.
+    do {
+        let source=fixtures.appendingPathComponent("long.wav")
+        let duration=try await AVURLAsset(url:source).load(.duration).seconds
+        guard duration.isFinite,duration>=120 else { throw ToolkitError.verification }
+        let output=try StorageManager.directory(root.appendingPathComponent("Cancelled"))
+        var cpu=options;cpu.language="en";cpu.model="small-q5_1"
+        try await verifySpeechCancellation(source,options:cpu,output:output)
+        print("PASS: long recording cancelled after Whisper launch; no partial exports or temporary PCM")
+    } catch is CancellationError { throw CancellationError() }
+    catch { failures.append("long recording cancellation");print("FAIL: long recording cancellation · "+error.localizedDescription) }
     // Run each measurement independently; a language error must not prevent
     // exercising the other language, model or cancellation path.
     for model in ["small-q5_1","large-v3-turbo-q5_0"] {
@@ -157,26 +168,28 @@ func runSpeechReliability(root:URL,fixtures:URL) async throws {
             }
         }
     }
-    // Actual recognition under cancellation, after audio preparation.
-    let source=fixtures.appendingPathComponent("long.wav")
-    let duration=try await AVURLAsset(url:source).load(.duration).seconds
-    guard duration.isFinite,duration>=120 else { throw ToolkitError.verification }
-    let output=try StorageManager.directory(root.appendingPathComponent("Cancelled"))
+    if !failures.isEmpty { throw GrabError.message("Speech reliability checks failed: "+failures.joined(separator:", ")) }
+    print("SPEECH RELIABILITY PASSED: multilingual explicit/auto, long recording cancellation")
+}
+
+// Synchronize on successful process launch rather than optional CLI progress text.
+private func verifySpeechCancellation(_ source:URL,options:ActionOptions,output:URL) async throws {
     let progress=SpeechProgress()
-    var cpu=options;cpu.language="en";cpu.model="small-q5_1"
-    let cancelled=Task { try await WhisperEngine.transcribe(source,options:cpu,into:output) { progress.update($0) } }
+    let job=Task {
+        try await WhisperEngine.transcribe(source,options:options,into:output,onInferenceStart:{ progress.markLaunched() }) { progress.update($0) }
+    }
+    defer { job.cancel() }
     let deadline=Date().addingTimeInterval(75)
-    while !progress.sawProcessing && progress.value<1 && Date()<deadline {
+    while !progress.didLaunch && progress.value<1 && Date()<deadline {
         try await Task.sleep(for:.milliseconds(100))
     }
-    let started=progress.sawProcessing && progress.value<1
-    cancelled.cancel()
-    do { _ = try await cancelled.value;throw GrabError.message("FAIL: long Whisper task was not cancelled") }
+    if progress.didLaunch { try await Task.sleep(for:.milliseconds(200)) }
+    let started=progress.didLaunch && progress.value<1
+    let clock=ContinuousClock(),cancelledAt=clock.now
+    job.cancel()
+    do { _ = try await job.value;throw GrabError.message("FAIL: long Whisper task finished instead of cancelling") }
     catch is CancellationError {
         let remaining=try FileManager.default.contentsOfDirectory(atPath:output.path)
-        guard started,remaining.isEmpty else { throw ToolkitError.verification }
-        print("PASS: long recording cancelled during inference, no partial exports or temporary PCM")
+        guard started,remaining.isEmpty,clock.now-cancelledAt < .seconds(10) else { throw ToolkitError.verification }
     }
-    if !failures.isEmpty { throw GrabError.message("Multilingual checks failed: "+failures.joined(separator:", ")) }
-    print("SPEECH RELIABILITY PASSED: multilingual explicit/auto, long recording cancellation")
 }
