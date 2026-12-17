@@ -90,7 +90,7 @@ func runSpeechValidation(root:URL,logger:@escaping @Sendable(String)->Void) asyn
     let cancelled=Task { try await WhisperEngine.transcribe(longSource,options:cancelOptions,into:cancelledDirectory) { _ in } }
     try await Task.sleep(for:.seconds(2));cancelled.cancel()
     do { _ = try await cancelled.value;throw GrabError.message("FAIL: Whisper cancellation") }
-    catch is CancellationError { try check(!FileManager.default.fileExists(atPath:cancelledDirectory.appendingPathComponent("Transcript.txt").path),"Whisper cancellation produces no completed transcript") }
+    catch is CancellationError { try check((try FileManager.default.contentsOfDirectory(atPath:cancelledDirectory.path)).isEmpty,"Whisper cancellation produces no completed transcript") }
     logger("SPEECH VALIDATION: \(count) checks passed")
 }
 
@@ -117,4 +117,55 @@ func runSpeechSmoke(root:URL) async throws {
           speechWordErrorRate("Today we are testing local speech recognition. The photographer works in the studio and adjusts the lighting.",transcript.text)<=0.5 else { throw ToolkitError.verification }
     print("PASS: real offline Whisper inference, first-use installer, TXT/SRT/VTT/MD/JSON output")
     print("SPEECH SMOKE: "+transcript.text)
+}
+
+
+// CI reliability suite uses generated, non-user audio. Fixtures for Ukrainian
+// and Russian are created by the developer workflow with eSpeak NG, avoiding
+// dependency on optional Apple voice downloads on a headless runner.
+func runSpeechReliability(root:URL,fixtures:URL) async throws {
+    let root=try StorageManager.directory(root)
+    let expected=[
+        "uk":"Сьогодні ми перевіряємо розпізнавання української мови. Фотограф працює у студії та налаштовує світло.",
+        "ru":"Сегодня мы проверяем распознавание русской речи. Фотограф работает в студии и настраивает свет."
+    ]
+    var options=ActionOptions();options.model="small-q5_1";options.hardware=false
+    for language in ["uk","ru"] {
+        let source=fixtures.appendingPathComponent(language+".wav")
+        let duration=try await AVURLAsset(url:source).load(.duration).seconds
+        guard duration.isFinite,duration>3 else { throw ToolkitError.verification }
+        let reference=expected[language]!
+        for auto in [false,true] {
+            options.language=auto ? "auto":language
+            let output=try StorageManager.directory(root.appendingPathComponent(language+"-"+options.language))
+            let progress=SpeechProgress(),start=Date()
+            let files=try await WhisperEngine.transcribe(source,options:options,into:output) { progress.update($0) }
+            guard let json=files.first(where:{$0.pathExtension=="json"}),files.count==5,files.allSatisfy({StorageManager.size($0)>0}) else { throw ToolkitError.verification }
+            let transcript=try Transcript.load(json),wer=speechWordErrorRate(reference,transcript.text)
+            print(String(format:"SPEECH RELIABILITY: %@ %@ · audio %.2fs · elapsed %.2fs · WER %.1f%% · detected %@ · %@",language,options.language,duration,Date().timeIntervalSince(start),wer*100,transcript.language,transcript.text))
+            guard transcript.language==language,transcript.wordCount>=5,wer<=0.65,
+                  progress.value==1,transcript.duration<=duration+2 else { throw ToolkitError.verification }
+        }
+    }
+    // Actual recognition under cancellation, after audio preparation.
+    let source=fixtures.appendingPathComponent("long.wav")
+    let duration=try await AVURLAsset(url:source).load(.duration).seconds
+    guard duration.isFinite,duration>=120 else { throw ToolkitError.verification }
+    let output=try StorageManager.directory(root.appendingPathComponent("Cancelled"))
+    let progress=SpeechProgress()
+    var cpu=options;cpu.language="en"
+    let cancelled=Task { try await WhisperEngine.transcribe(source,options:cpu,into:output) { progress.update($0) } }
+    let deadline=Date().addingTimeInterval(75)
+    while !progress.sawProcessing && progress.value<1 && Date()<deadline {
+        try await Task.sleep(for:.milliseconds(100))
+    }
+    let started=progress.sawProcessing && progress.value<1
+    cancelled.cancel()
+    do { _ = try await cancelled.value;throw GrabError.message("FAIL: long Whisper task was not cancelled") }
+    catch is CancellationError {
+        let remaining=try FileManager.default.contentsOfDirectory(atPath:output.path)
+        guard started,remaining.isEmpty else { throw ToolkitError.verification }
+        print("PASS: long recording cancelled during inference, no partial exports or temporary PCM")
+    }
+    print("SPEECH RELIABILITY PASSED: multilingual explicit/auto, long recording cancellation")
 }

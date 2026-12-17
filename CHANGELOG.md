@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.8.3 preview (build 28)
+
+- Stage raw Whisper JSON and temporary PCM privately and clean them on exit.
+- Publish five export formats together; no partial bundle on failure.
+- Reset partial native audio preparation before FFmpeg fallback.
+- Add multilingual explicit/automatic language tests and long-recording cancellation CI suite, using synthetic speech only.
+
 ## 0.8.2 preview (build 27)
 
 - Build whisper.cpp 1.8.2 from its pinned upstream commit and bundle the signed CLI.

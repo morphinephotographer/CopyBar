@@ -67,13 +67,22 @@ enum WhisperEngine {
         try Task.checkCancellation()
         let model=try await ModelManager.shared.ensure(options.model) { progress(min(0.3,max(0,$0.fraction)*0.3)) }
         progress(0.3)
-        let preparation=try StorageManager.directory(directory.appendingPathComponent("Audio"))
+        // Keep raw engine output and temporary PCM out of completed results.
+        // A failed or cancelled task must leave no misleading partial transcript.
+        let work=try StorageManager.directory(directory.appendingPathComponent(".Whisper-"+UUID().uuidString))
+        defer { try? FileManager.default.removeItem(at:work) }
+        let preparation=try StorageManager.directory(work.appendingPathComponent("Audio"))
         var settings=options;settings.format="wav";settings.sampleRate=16000;settings.channels=1;settings.preserveMetadata=false
         let pcm:URL
         do { pcm=try await NativeMediaEngine.audioExport(source,format:"wav",options:settings,into:preparation) { progress(0.3+$0*0.1) } }
         catch is CancellationError { throw CancellationError() }
-        catch { _ = try await MediaDownloadEngine.ensure(.ffmpeg);_ = try await MediaDownloadEngine.ensure(.ffprobe);pcm=try await FFmpegEngine.convert(source,action:.extractAudio,options:settings,into:preparation) { progress(0.3+$0*0.1) } }
-        let base=directory.appendingPathComponent("Transcript")
+        catch {
+            // AVFoundation may have created an incomplete WAV before failing.
+            try FileManager.default.removeItem(at:preparation)
+            _ = try StorageManager.directory(preparation)
+            try Task.checkCancellation()
+            _ = try await MediaDownloadEngine.ensure(.ffmpeg);_ = try await MediaDownloadEngine.ensure(.ffprobe);pcm=try await FFmpegEngine.convert(source,action:.extractAudio,options:settings,into:preparation) { progress(0.3+$0*0.1) } }
+        let base=work.appendingPathComponent("Raw")
         var args=["--model",model.path,"--file",pcm.path,"--language",options.language,"--output-json","--output-file",base.path,"--print-progress"]
         if !options.hardware { args.append("--no-gpu") }
         _ = try await ProcessRunner.run(engine,args,directory:engine.deletingLastPathComponent(),maxOutput:256*1024,captureOutput:false) { line in
@@ -82,14 +91,31 @@ enum WhisperEngine {
         try Task.checkCancellation()
         let json=base.appendingPathExtension("json");guard StorageManager.size(json)<=32*1024*1024 else { throw ToolkitError.tooLarge }
         let transcript=try Transcript.parse(Data(contentsOf:json),source:source)
-        let outputs=try ["txt","srt","vtt","md","json"].map { format in
-            try Task.checkCancellation()
-            let output=base.appendingPathExtension(format);try transcript.rendered(format).write(to:output,options:.atomic);return output
-        }
+        let outputs=try TranscriptExporter.publishBundle(transcript,into:directory)
         progress(1);return outputs
     }
 }
 enum TranscriptExporter {
+    // Write every format into a private staging directory. Only after all five
+    // writes succeed and cancellation is checked do we expose them in one rename.
+    static func publishBundle(_ transcript:Transcript,into directory:URL) throws -> [URL] {
+        _ = try transcript.validated()
+        try Task.checkCancellation()
+        let formats=["txt","srt","vtt","md","json"],suffix=UUID().uuidString
+        let staging=try StorageManager.directory(directory.appendingPathComponent(".Transcript-"+suffix))
+        defer { try? FileManager.default.removeItem(at:staging) }
+        for format in formats {
+            try Task.checkCancellation()
+            let data=try transcript.rendered(format)
+            guard !data.isEmpty,data.count<=32*1024*1024 else { throw ToolkitError.tooLarge }
+            try data.write(to:staging.appendingPathComponent("Transcript."+format),options:.atomic)
+        }
+        try Task.checkCancellation()
+        let final=directory.appendingPathComponent("TranscriptResults-"+suffix)
+        try FileManager.default.moveItem(at:staging,to:final)
+        return formats.map { final.appendingPathComponent("Transcript."+$0) }
+    }
+
     static func saveEdits(_ transcript:Transcript,to destination:URL) throws {
         guard destination.isFileURL,destination.pathExtension.lowercased()=="json",destination.resolvingSymlinksInPath().standardizedFileURL != transcript.source.resolvingSymlinksInPath().standardizedFileURL else { throw ToolkitError.invalid }
         try Task.checkCancellation()

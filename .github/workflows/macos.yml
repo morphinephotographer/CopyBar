@@ -11,7 +11,7 @@ permissions:
 jobs:
   build:
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - name: Toolchain
@@ -23,6 +23,17 @@ jobs:
       - name: Real local Whisper smoke test
         timeout-minutes: 12
         run: dist/CopyBar.app/Contents/MacOS/CopyBar --speech-smoke
+      - name: Multilingual and cancellation reliability
+        timeout-minutes: 15
+        continue-on-error: true
+        run: |
+          brew list --versions espeak-ng || brew install espeak-ng
+          mkdir -p .build/speech-fixtures
+          espeak-ng -v uk -s 145 -w .build/speech-fixtures/uk.wav 'Сьогодні ми перевіряємо розпізнавання української мови. Фотограф працює у студії та налаштовує світло.'
+          espeak-ng -v ru -s 145 -w .build/speech-fixtures/ru.wav 'Сегодня мы проверяем распознавание русской речи. Фотограф работает в студии и настраивает свет.'
+          python3 -c 'print("Today we are testing local speech recognition. The photographer works in the studio and adjusts the lighting. " * 40)' > .build/speech-fixtures/long.txt
+          espeak-ng -v en-us -s 145 -f .build/speech-fixtures/long.txt -w .build/speech-fixtures/long.wav
+          dist/CopyBar.app/Contents/MacOS/CopyBar --speech-reliability "$PWD/.build/speech-fixtures"
       - name: Build preview installers
         run: zsh scripts/package.sh
       - uses: actions/upload-artifact@v4

@@ -1,6 +1,10 @@
+# 0.8.3 build 28 validation status
+
+New regressions cover transactional transcript bundle publication, invalid input and cancellation. An additional CI suite exercises synthetic Ukrainian and Russian speech, automatic language recognition and cancelling a long English recording during inference. This additional suite is non-blocking (developer fixture/voice availability and synthetic speech quality may vary); the English inference smoke remains mandatory. Results pending.
+
 # 0.8.2 build 27 validation status
 
-New upstream bundled engine and pinned model checks; real speech smoke is a required packaging gate. Results pending.
+CI 50062677585 passed 45 deterministic and 144 smart checks (189 total), plus the required English CPU inference smoke test. Five nonempty exports verified; DMG checksum validated. Metal and manual GUI not tested.
 
 # 0.8.1 build 26 validation status
 

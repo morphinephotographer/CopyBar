@@ -59,6 +59,20 @@ func runTranscriptionValidation(root:URL,logger:@escaping @Sendable(String)->Voi
     var job=JobRecord(source:ContentReference(source),kind:.audio,action:.transcribe,options:ActionOptions())
     job.outputs=[editedURL,root.appendingPathComponent("Transcript (1).json"),editedTextURL]
     try check(job.transcriptFiles.count==1 && job.transcriptFiles[0].lastPathComponent=="Transcript (1).json","completion only selects transcript result files")
+    let publication=try StorageManager.directory(root.appendingPathComponent("TranscriptPublication"))
+    let bundle=try TranscriptExporter.publishBundle(reopened,into:publication)
+    try check(bundle.count==5 && Set(bundle.map{$0.deletingLastPathComponent()}).count==1 && bundle.allSatisfy{StorageManager.size($0)>0},"transcript bundle publishes all five formats in one directory")
+    try check(try Transcript.load(bundle.first(where:{$0.pathExtension=="json"})!).text==edited.text,"published JSON matches edited transcript")
+    let snapshot=try FileManager.default.contentsOfDirectory(atPath:publication.path)
+    do { _ = try TranscriptExporter.publishBundle(invalid,into:publication);throw GrabError.message("FAIL: invalid transcript bundle") }
+    catch ToolkitError.verification { try check(try FileManager.default.contentsOfDirectory(atPath:publication.path)==snapshot,"invalid transcript leaves completed bundle unchanged") }
+    let blocked=Task {
+        try await Task.sleep(for:.seconds(1))
+        return try TranscriptExporter.publishBundle(reopened,into:publication)
+    }
+    blocked.cancel()
+    do { _ = try await blocked.value;throw GrabError.message("FAIL: cancelled publish") }
+    catch is CancellationError { try check(try FileManager.default.contentsOfDirectory(atPath:publication.path)==snapshot,"cancelled publish leaves no partial result") }
     let installRoot=try StorageManager.directory(root.appendingPathComponent("Installer"))
     let fixture=installRoot.appendingPathComponent("whisper-cli");try Data("verified executable fixture".utf8).write(to:fixture)
     let archive=try await ArchiveEngine.create([fixture],format:"zip",into:installRoot)
