@@ -154,6 +154,29 @@ func runArchiveValidation(root:URL,logger:@escaping @Sendable(String)->Void) asy
     }
     let cancelledRecord=try await finished(cancelled)
     try check(cancelledRecord.state == .cancelled && cancelledRecord.outputs.isEmpty,"cancelled archive job publishes no result")
+    let pauseURL=work.appendingPathComponent("pause/tasks.json")
+    let pauseManager=await SmartTaskManager(storageURL:pauseURL,cacheRoot:queueCache,outputRoot:queueOutput,cleanupEnabled:false)
+    await MainActor.run {
+        pauseManager.enqueue(batch,action:.createArchive,options:options)
+        if let id=pauseManager.jobs.first?.id { pauseManager.cancel(id,pause:true);pauseManager.cancel(id) }
+    }
+    let pauseCancelled=try await finished(pauseManager)
+    try check(pauseCancelled.state == .cancelled && pauseCancelled.outputs.isEmpty,"cancel overrides pending pause")
+    await pauseManager.retry(pauseCancelled.id)
+    let afterCancelRetry=try await finished(pauseManager)
+    try check(afterCancelRetry.state == .completed && afterCancelRetry.outputs.count==1,"retry after pause and cancel completes once")
+    await pauseManager.shutdown()
+
+    var emptyCheckpoint=interrupted
+    emptyCheckpoint.stage=2;emptyCheckpoint.intermediate=[];emptyCheckpoint.outputs=[]
+    let emptyURL=work.appendingPathComponent("empty-checkpoint/tasks.json")
+    try StorageManager.atomicJSON([emptyCheckpoint],to:emptyURL)
+    let emptyManager=await SmartTaskManager(storageURL:emptyURL,cacheRoot:queueCache,outputRoot:queueOutput,cleanupEnabled:false)
+    await emptyManager.retry(emptyCheckpoint.id)
+    let emptyResult=try await finished(emptyManager)
+    try check(emptyResult.state == .failed && emptyResult.outputs.isEmpty,"empty checkpoint with missing original cannot report success")
+    await emptyManager.shutdown()
+
     let stopURL=work.appendingPathComponent("shutdown/tasks.json")
     let stopped=await SmartTaskManager(storageURL:stopURL,cacheRoot:queueCache,outputRoot:queueOutput)
     await MainActor.run { stopped.enqueue(batch,action:.createArchive,options:options);stopped.shutdown() }

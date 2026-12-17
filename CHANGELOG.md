@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.7.9 preview (build 24)
+
+- Wait for URLSession resume data before releasing a cancelled download slot.
+- Clear invalid resume data and preserve verified downloads as checkpoints.
+- Correct pause/cancel precedence and reset stale retry progress.
+- Reject empty checkpoints and prepare Whisper during processing.
+- Offer pause for media downloads, with regression checks.
+
 ## 0.7.8 UX2 (build 23)
 
 - History search and active task count.

@@ -1,6 +1,10 @@
+# 0.7.9 build 24 validation status
+
+New tests cover cancellation callback ordering, pause/cancel precedence, retry after cancellation and empty checkpoints. macOS CI validation is pending.
+
 # UX2 validation status (build 23)
 
-The UX2 archive added regression checks for retry isolation, HTTP failures and size limits. macOS compilation and execution of those new checks are pending GitHub Actions. Earlier results below belong to earlier builds.
+The UX2 archive added regression checks for retry isolation, HTTP failures and size limits. Build 23 passed macOS CI on Apple Silicon (run 50015473372), including 105 smart validation checks. Earlier results below belong to earlier builds.
 
 # CopyBar 0.7.6 preview — validation report
 

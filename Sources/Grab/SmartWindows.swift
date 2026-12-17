@@ -186,7 +186,7 @@ struct SmartTasksView:View {
                         if let issue=job.issue { Text(issue).font(.caption).foregroundStyle(.secondary).lineLimit(3) }
                         HStack {
                             if job.state.terminal || job.state == .paused { if job.state != .completed { Button(S.retry) { manager.retry(job.id) } } }
-                            else { Button(S.cancel) { manager.cancel(job.id) };if job.action == .download { Button(tr("Pause","Пауза","Пауза")) { manager.cancel(job.id,pause:true) } };if job.state == .pending { Button(tr("Prioritize","Повысить приоритет","Підвищити пріоритет")) { manager.prioritize(job.id) } } }
+                            else { Button(S.cancel) { manager.cancel(job.id) };if !job.source.url.isFileURL { Button(tr("Pause","Пауза","Пауза")) { manager.cancel(job.id,pause:true) } };if job.state == .pending { Button(tr("Prioritize","Повысить приоритет","Підвищити пріоритет")) { manager.prioritize(job.id) } } }
                             if !job.outputs.isEmpty {
                                 Menu(tr("Results","Результаты","Результати")) { ForEach(job.outputs,id:\.self) { file in Button(file.lastPathComponent) { if job.speech && file.pathExtension=="json" { SmartWindows.shared.transcript(file) } else { NSWorkspace.shared.open(file) } } } }
                                 Button { NSWorkspace.shared.activateFileViewerSelecting(job.outputs) } label:{ Image(systemName:"folder") }

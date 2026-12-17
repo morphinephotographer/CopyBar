@@ -16,6 +16,7 @@ print "1/2  Компиляция, проверка подписи и самот�
 zsh scripts/build.sh
 print "2/2  Создание ZIP и DMG"
 zsh scripts/package.sh
-(cd release && shasum -a 256 -c CopyBar-0.7.8-Preview-SHA256SUMS.txt)
+version=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" dist/CopyBar.app/Contents/Info.plist)
+(cd release && shasum -a 256 -c "CopyBar-$version-Preview-SHA256SUMS.txt")
 print "Готово. Установочный образ находится в release."
-open -R "$PWD/release/CopyBar-0.7.8-Preview.dmg"
+open -R "$PWD/release/CopyBar-$version-Preview.dmg"

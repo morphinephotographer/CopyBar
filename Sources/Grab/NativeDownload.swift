@@ -13,6 +13,18 @@ enum DownloadFailure: LocalizedError, Equatable {
     }
 }
 
+// URLSession finishes cancellation through two independent callbacks. Do not
+// release the queue slot until both have finished writing their resume data.
+struct DownloadCompletionGate {
+    private(set) var cancellationRequested = false
+    private(set) var delegateCompleted = false
+    private(set) var resumeCallbackCompleted = false
+    var isReady: Bool { delegateCompleted && (!cancellationRequested || resumeCallbackCompleted) }
+    mutating func requestCancellation() { cancellationRequested = true }
+    mutating func completeDelegate() { delegateCompleted = true }
+    mutating func completeResumeCallback() { resumeCallbackCompleted = true }
+}
+
 struct DownloadProgress: Sendable { var fraction: Double; var bytesPerSecond: Double; var received: Int64; var expected: Int64 }
 final class NativeDownloadEngine: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
     private let lock = NSLock()
@@ -20,7 +32,9 @@ final class NativeDownloadEngine: NSObject, URLSessionDownloadDelegate, @uncheck
     private var download: URLSessionDownloadTask?
     private var continuation: CheckedContinuation<URL, Error>?
     private var finished: Result<URL, Error>?
-    private var cancelled = false
+    private var gate = DownloadCompletionGate()
+    private var delegateResult: Result<URL, Error>?
+    private var wroteResumeData = false
     private var staging: URL!
     private var resumeFile: URL!
     private var started = Date()
@@ -44,7 +58,7 @@ final class NativeDownloadEngine: NSObject, URLSessionDownloadDelegate, @uncheck
             try Task.checkCancellation()
             return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<URL, Error>) in
                 lock.lock()
-                if cancelled { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
+                if gate.cancellationRequested { lock.unlock(); continuation.resume(throwing: CancellationError()); return }
                 self.continuation = continuation
                 let config = URLSessionConfiguration.ephemeral
                 config.timeoutIntervalForRequest = 45; config.timeoutIntervalForResource = 86400
@@ -56,17 +70,54 @@ final class NativeDownloadEngine: NSObject, URLSessionDownloadDelegate, @uncheck
                 download?.resume(); lock.unlock()
             }
         } onCancel: { self.cancel() }
-        try Task.checkCancellation(); return result
+        return result
     }
     private func cancel() {
-        lock.lock(); cancelled = true; let task = download; lock.unlock()
-        task?.cancel { [weak self] data in
-            if let self, let data { try? data.write(to: self.resumeFile, options: .atomic) }
+        lock.lock()
+        if gate.cancellationRequested || gate.delegateCompleted { lock.unlock(); return }
+        gate.requestCancellation()
+        let task = download
+        lock.unlock()
+        task?.cancel(byProducingResumeData: { [self] data in
+            lock.lock()
+            saveResumeDataLocked(data)
+            gate.completeResumeCallback()
+            lock.unlock()
+            completeIfReady()
+        })
+    }
+    // Called only under lock. A new attempt cannot read the file until both
+    // cancellation callbacks have finished, including a callback with nil data.
+    private func saveResumeDataLocked(_ data: Data?) {
+        guard let data, !data.isEmpty else { return }
+        do {
+            try data.write(to: resumeFile, options: .atomic)
+            wroteResumeData = true
+        } catch {
+            // A retry can still restart cleanly if resume data cannot be saved.
         }
     }
-    private func complete(_ result: Result<URL, Error>) {
-        lock.lock(); let c = continuation; continuation = nil; let session = self.session; self.session = nil; lock.unlock()
-        c?.resume(with: result); session?.finishTasksAndInvalidate()
+    private func completeIfReady() {
+        lock.lock()
+        guard gate.isReady, let delegateResult, let c = continuation else { lock.unlock(); return }
+        // If the transfer already produced a verified file, let the workflow
+        // record that checkpoint before honoring a concurrent pause/cancel.
+        let result: Result<URL, Error>
+        if case .success = delegateResult {
+            result = delegateResult
+            try? FileManager.default.removeItem(at: resumeFile)
+        } else {
+            result = gate.cancellationRequested ? .failure(CancellationError()) : delegateResult
+            if case .failure = finished { try? FileManager.default.removeItem(at: resumeFile) }
+            else if !wroteResumeData { try? FileManager.default.removeItem(at: resumeFile) }
+        }
+        continuation = nil
+        let session = self.session
+        self.session = nil
+        download = nil
+        lock.unlock()
+        c.resume(with: result)
+        session?.finishTasksAndInvalidate()
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         let destination=response.value(forHTTPHeaderField:"Location").flatMap { URL(string:$0,relativeTo:response.url)?.absoluteURL }
@@ -105,10 +156,17 @@ final class NativeDownloadEngine: NSObject, URLSessionDownloadDelegate, @uncheck
         } catch { finished = .failure(error) }
     }
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        if let error = error as NSError?, let data = error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data { try? data.write(to: resumeFile, options: .atomic) }
-        lock.lock(); let cancelled = self.cancelled; lock.unlock()
-        if cancelled { complete(.failure(CancellationError())) }
-        else if let finished { complete(finished) }
-        else { complete(.failure(error ?? ToolkitError(.verification))) }
+        lock.lock()
+        if case .failure = finished {
+            // HTTP/size/policy failures must not preserve rejected response data.
+            wroteResumeData = false
+            try? FileManager.default.removeItem(at: resumeFile)
+        } else if let error = error as NSError? {
+            saveResumeDataLocked(error.userInfo[NSURLSessionDownloadTaskResumeData] as? Data)
+        }
+        delegateResult = finished ?? .failure(error ?? ToolkitError(.verification))
+        gate.completeDelegate()
+        lock.unlock()
+        completeIfReady()
     }
 }

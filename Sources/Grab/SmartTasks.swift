@@ -95,12 +95,24 @@ final class SmartTaskManager:ObservableObject {
     }
     func cancel(_ id:UUID,pause:Bool=false) {
         guard let index=jobs.firstIndex(where:{$0.id==id}),!jobs[index].state.terminal else { return }
-        if pause { paused.insert(id) }
-        if let task=active[id] { task.cancel() } else { jobs[index].state=pause ? .paused:.cancelled;persist();schedule() }
+        if let task=active[id] {
+            if pause { paused.insert(id) } else { paused.remove(id) }
+            task.cancel()
+        } else {
+            paused.remove(id)
+            jobs[index].state=pause ? .paused:.cancelled
+            jobs[index].issue=nil;jobs[index].speed=0
+            persist();schedule()
+        }
     }
     func retry(_ id:UUID) {
         guard active[id]==nil,let index=jobs.firstIndex(where:{$0.id==id}),jobs[index].state.terminal || jobs[index].state == .paused else { return }
-        jobs[index].state = .pending;jobs[index].issue=nil;paused.remove(id);persist();schedule()
+        jobs[index].state = .pending;jobs[index].issue=nil
+        jobs[index].progress=0;jobs[index].speed=0
+        if jobs[index].stage>0 && (jobs[index].intermediate.isEmpty || !jobs[index].intermediate.allSatisfy({ FileManager.default.fileExists(atPath:$0.path) })) {
+            jobs[index].stage=0;jobs[index].intermediate=[]
+        }
+        paused.remove(id);persist();schedule()
     }
     func prioritize(_ id:UUID) { if let index=jobs.firstIndex(where:{$0.id==id}) { jobs[index].priority+=1;persist();schedule() } }
     func clearCompleted() { jobs.removeAll { $0.state.terminal };persist() }
@@ -108,6 +120,7 @@ final class SmartTaskManager:ObservableObject {
         guard generations[id]==generation,let index=jobs.firstIndex(where:{$0.id==id}),!jobs[index].state.terminal else { return }
         switch event {
         case .state(let state,let value,let speed):
+            guard !shuttingDown,active[id]?.isCancelled != true else { return }
             if jobs[index].stage>=1 && state == .downloading || jobs[index].stage>=2 && state != .exporting { return }
             jobs[index].state=state;jobs[index].progress=max(0,min(1,value));jobs[index].speed=max(0,speed)
         case .checkpoint(let files,let stage):jobs[index].intermediate=files;jobs[index].stage=stage;persist()
@@ -137,11 +150,13 @@ final class SmartTaskManager:ObservableObject {
                 do {
                     try await withTaskCancellationHandler { try await worker.value } onCancel:{ worker.cancel() }
                     try Task.checkCancellation()
-                    if let self,let index=self.jobs.firstIndex(where:{$0.id==id}) { self.jobs[index].state = .completed;self.jobs[index].progress=1;self.jobs[index].speed=0 }
+                    if let self,!self.shuttingDown,let index=self.jobs.firstIndex(where:{$0.id==id}) { self.jobs[index].state = .completed;self.jobs[index].progress=1;self.jobs[index].speed=0 }
                 } catch {
-                    if let self,let index=self.jobs.firstIndex(where:{$0.id==id}) {
-                        self.jobs[index].state=error is CancellationError ? (self.paused.remove(id) != nil ? .paused:.cancelled):.failed
-                        self.jobs[index].issue=error is CancellationError ? nil:error.localizedDescription;self.jobs[index].speed=0
+                    if let self,!self.shuttingDown,let index=self.jobs.firstIndex(where:{$0.id==id}) {
+                        let cancelled=Task.isCancelled || error is CancellationError
+                        let pause=self.paused.remove(id) != nil
+                        self.jobs[index].state=cancelled ? (pause ? .paused:.cancelled):.failed
+                        self.jobs[index].issue=cancelled ? nil:error.localizedDescription;self.jobs[index].speed=0
                     }
                 }
                 guard let self else { return };self.active[id]=nil;self.generations[id]=nil;self.persist();self.schedule()
@@ -159,11 +174,11 @@ final class SmartTaskManager:ObservableObject {
 }
 enum WorkflowEngine {
     static func run(_ record:JobRecord,root:URL,cleanup:Bool,cacheRoot:URL?=nil,event:@escaping @Sendable(WorkflowEvent) async -> Void) async throws {
+        try Task.checkCancellation()
         _ = try record.options.validated()
-        if record.speech { _ = try await DependencyManager.shared.executable(.whisper);_ = try await ModelManager.shared.url(record.options.model) }
         let directory=try StorageManager.directory((cacheRoot ?? StorageManager.cache).appendingPathComponent("Tasks").appendingPathComponent(record.id.uuidString))
         var files=record.intermediate.filter { FileManager.default.fileExists(atPath:$0.path) },stage=record.stage
-        if files.count != record.intermediate.count { files=[];stage=0 }
+        if stage>0 && (files.isEmpty || files.count != record.intermediate.count) { files=[];stage=0 }
         let source=record.source.resolve()
         if stage==0 {
             if source.isFileURL {
@@ -177,6 +192,7 @@ enum WorkflowEngine {
             }
             stage=1;await event(.checkpoint(files,stage))
         }
+        try Task.checkCancellation()
         if stage==1 {
             if record.action == .createArchive {
                 await event(.state(.compressing,0,0))
@@ -203,6 +219,7 @@ enum WorkflowEngine {
             }
             stage=2;await event(.checkpoint(files,stage))
         }
+        guard !files.isEmpty else { throw ToolkitError.verification }
         await event(.state(.exporting,0,0))
         var audio:URL?
         for (index,file) in files.enumerated() {
