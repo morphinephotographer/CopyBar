@@ -2,11 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' dist/CopyBar.app/Contents/Info.plist)
-package="CopyBar-$version"
+package="CopyBar-$version-Preview"
 out="$PWD/release/$package"
 mkdir -p "$out/Source" "$PWD/.build/dmg-stage"
 # Explicit allowlist: never copy preferences, development caches or local history.
-for entry in Sources Tests scripts assets docs Package.swift README.md LICENSE .gitignore; do
+for entry in Build.command Sources Tests scripts assets docs Packages Vendor .github Package.swift README.md LICENSE .gitignore IMPLEMENTATION_PLAN.md TEST_REPORT.md ARCHITECTURE.md DEPENDENCIES.md THIRD_PARTY_LICENSES.md CHANGELOG.md; do
     ditto --norsrc --noextattr "$entry" "$out/Source/$entry"
 done
 ditto --norsrc --noextattr dist/CopyBar.app "$out/CopyBar.app"

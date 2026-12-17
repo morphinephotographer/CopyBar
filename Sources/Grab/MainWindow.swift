@@ -91,7 +91,7 @@ final class SettingsWindow: NSWindow, NSWindowDelegate {
 }
 
 /// The same regular glass cards and neutral material shell used by Drop.
-private struct GlassPanel: ViewModifier {
+struct GlassPanel: ViewModifier {
     var radius: CGFloat = 22
     var clear = false
     @ViewBuilder func body(content: Content) -> some View {
@@ -131,6 +131,8 @@ private struct MainWindowView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ObservedObject var model: WindowState
     @ObservedObject private var history = CopyHistory.shared
+    @ObservedObject private var tasks = SmartTaskManager.shared
+    @LocalState private var dropTargeted = false
     @AppStorage("optionDragEnabled") private var optionDrag = true
     @AppStorage("autoCopyArea") private var autoCopy = true
     @AppStorage("closeAfterCopy") private var closeAfterCopy = true
@@ -159,6 +161,16 @@ private struct MainWindowView: View {
                         .font(.system(size: 27, weight: .semibold)).tracking(-0.9)
                 }
                 Spacer(minLength: 4)
+                if model.tab == 0 {
+                    Button { SmartWindows.shared.importFiles() } label:{ Image(systemName:"plus").font(.system(size:13)).frame(width:26,height:30) }.buttonStyle(.plain).help(tr("Import files","Импорт файлов","Імпорт файлів"))
+                    Button { SmartWindows.shared.tasks() } label: {
+                        HStack(spacing: 3) {
+                            Text(S.tasks)
+                            if tasks.activeCount > 0 { Text(String(tasks.activeCount)).monospacedDigit().foregroundStyle(Color.accentColor) }
+                        }.font(.system(size: 12, weight: .medium)).lineLimit(1).padding(.horizontal, 6).frame(height: 28)
+                            .background(.primary.opacity(0.06), in: Capsule())
+                    }.buttonStyle(.plain).help(S.tasks)
+                }
                 Button {
                     model.tab = model.tab == 0 ? 1 : 0
                     model.refresh()
@@ -189,6 +201,10 @@ private struct MainWindowView: View {
             }
         }.padding(16).frame(width: 360, height: 520)
             .background(.ultraThinMaterial)
+            .overlay(RoundedRectangle(cornerRadius:20).strokeBorder(dropTargeted ? Color.accentColor:Color.clear,lineWidth:2))
+            .onDrop(of:["public.file-url","public.url","public.utf8-plain-text"],isTargeted:$dropTargeted) { providers in
+                guard UserDefaults.standard.bool(forKey:"smartDrop") else { return false };Task { await SmartDrop.receive(providers) };return true
+            }
             .clipShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
             .contextMenu {
                 Button(tr("Quit CopyBar", "Завершить CopyBar", "Завершити CopyBar")) { NSApp.terminate(nil) }
@@ -234,16 +250,29 @@ private struct MainWindowView: View {
             }.buttonStyle(CaptureActionButton())
         }.padding(.vertical, 6).frame(maxWidth: .infinity)
     }
-    private var pageCount: Int { max(1, (history.entries.count + 2) / 3) }
+    @State private var query = ""
+    private var term: String { query.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var matches: [CopiedText] {
+        term.isEmpty ? history.entries : history.entries.filter { $0.text.localizedCaseInsensitiveContains(term) }
+    }
+    private var pageCount: Int { max(1, (matches.count + 2) / 3) }
     private var currentPage: Int { min(paging.page, pageCount - 1) }
-    private var visibleEntries: [CopiedText] { Array(history.entries.dropFirst(currentPage * 3).prefix(3)) }
+    private var visibleEntries: [CopiedText] { Array(matches.dropFirst(currentPage * 3).prefix(3)) }
     private var historyView: some View {
         VStack(spacing: 10) {
             HStack {
-                sectionTitle(tr("Recent copies", "Последние тексты", "Останні тексти"))
-                Spacer()
-                Text("\(history.entries.count) / 50").font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
-                if !history.entries.isEmpty {
+                Image(systemName: "magnifyingglass").foregroundStyle(.secondary).accessibilityHidden(true)
+                TextField(tr("Search history", "Поиск по истории", "Пошук в історії"), text: $query)
+                    .textFieldStyle(.plain).font(.system(size: 12))
+                    .onChange(of: query) { _, _ in paging.page = 0 }
+                if !query.isEmpty {
+                    Button { query = "" } label: { Image(systemName: "xmark.circle.fill") }
+                        .buttonStyle(.plain).accessibilityLabel(tr("Clear search","Сбросить поиск","Очистити пошук"))
+                }
+
+
+                Text(term.isEmpty ? "\(history.entries.count) / 50" : "\(matches.count) / \(history.entries.count)").font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
+                if query.isEmpty && !history.entries.isEmpty {
                     Button { history.clear(); paging.page = 0 } label: {
                         Image(systemName: "trash").font(.system(size: 11)).foregroundStyle(.secondary)
                     }.buttonStyle(.plain)
@@ -252,7 +281,10 @@ private struct MainWindowView: View {
                 }
             }.padding(.horizontal, 4)
             VStack(spacing: 0) {
-                if history.entries.isEmpty {
+                if !term.isEmpty && matches.isEmpty {
+                    Text(tr("No matches","Ничего не найдено","Нічого не знайдено"))
+                        .font(.callout).foregroundStyle(.secondary).frame(maxWidth: .infinity, maxHeight: .infinity)
+                } else if history.entries.isEmpty {
                     VStack(spacing: 10) {
                         Image(systemName: "doc.on.clipboard").font(.system(size: 23, weight: .light)).foregroundStyle(.secondary)
                             .frame(width: 46, height: 46)
@@ -272,7 +304,7 @@ private struct MainWindowView: View {
                         }.padding(.horizontal, 20).padding(.vertical, 6)
                     }.scrollIndicators(.hidden)
                         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .id(currentPage)
+                        .id(String(currentPage) + ":" + term)
                 }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
                 .modifier(GlassPanel(radius: 22, clear: true))
@@ -301,6 +333,8 @@ private struct MainWindowView: View {
             HStack(spacing: 6) {
                 Text(entry.date, style: .time).font(.system(size: 10)).monospacedDigit().foregroundStyle(.secondary)
                 Spacer(minLength: 8)
+                let content=entry.content ?? ContentDetector.detect(text:entry.text)
+                if !ActionResolver.actions(for:content).isEmpty { Menu { ForEach(ActionResolver.actions(for:content)) { action in Button(action.title) { SmartWindows.shared.suggest(content,force:true,action:action) } } } label:{ Image(systemName:"bolt") }.menuStyle(.borderlessButton).fixedSize() }
                 Button { history.copy(entry) } label: {
                     Image(systemName: "doc.on.doc").frame(width: 26, height: 26).contentShape(RoundedRectangle(cornerRadius: 9))
                 }.help(tr("Copy", "Копировать", "Копіювати"))
@@ -345,11 +379,11 @@ private struct MainWindowView: View {
                         ("en", "English"), ("uk", "Українська"), ("ru", "Русский")])
                 }.padding(.horizontal, 14).frame(height: 35)
             }.padding(.vertical, 6).modifier(SettingsCard())
-            Button { model.welcome?() } label: {
-                Label(tr("How to use CopyBar", "Как пользоваться CopyBar", "Як користуватися CopyBar"), systemImage: "questionmark.circle")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity).padding(.vertical, 4)
-            }.buttonStyle(.plain)
+            HStack {
+                Button { SmartWindows.shared.settings() } label:{ Label(S.smart,systemImage:"bolt").font(.system(size:11)).foregroundStyle(.secondary) }.buttonStyle(.plain)
+                Spacer()
+                Button { model.welcome?() } label:{ Image(systemName:"questionmark.circle").font(.system(size:13)).foregroundStyle(.secondary) }.buttonStyle(.plain).help(tr("How to use CopyBar","Как пользоваться CopyBar","Як користуватися CopyBar"))
+            }.padding(.horizontal,4).padding(.vertical,4)
         }.font(.system(size: 12)).frame(maxHeight: .infinity, alignment: .top)
     }
     private func sectionTitle(_ title: String) -> some View {

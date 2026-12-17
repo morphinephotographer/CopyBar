@@ -1,0 +1,4 @@
+module CPostJPEG {
+  header "PostJPEG.h"
+  export *
+}
