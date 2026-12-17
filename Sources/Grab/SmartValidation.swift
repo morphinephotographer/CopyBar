@@ -14,7 +14,40 @@ func runSmartValidation(includeGraphics:Bool=true,logger:@escaping @Sendable(Str
     try check(ContentDetector.validURL("javascript:alert(1)")==nil && ContentDetector.validURL("https://u:p@example.com")==nil,"unsafe URL and credentials rejected")
     try check(ContentDetector.detect(text:"https://youtube.com/a\nhttps://vimeo.com/b").references.count==2,"multiple URL detection")
     let mixed=ContentDetector.detect(urls:[URL(fileURLWithPath:"/a.jpg"),URL(fileURLWithPath:"/b.mov")])
-    try check(ActionResolver.actions(for:mixed)==[.compress,.convert,.info,.createArchive],"mixed batch actions intersect and allow one archive")
+    try check(ActionResolver.actions(for:mixed)==[.info,.createArchive],"mixed batch hides incompatible shared formats and allows one archive")
+    let directImage=ContentDetector.detect(text:"https://example.com/photo.jpg?size=large")
+    try check(directImage.primary == .directURL && directImage.processingKind == .image,"direct image link keeps native download and image actions")
+    try check(Array(ActionResolver.actions(for:directImage).prefix(3)) == [.download,.compress,.resize],"direct image quick actions are relevant")
+    let directAudio=ContentDetector.detect(text:"https://example.com/speech.mp3")
+    try check(ActionResolver.actions(for:directAudio).contains(.transcribe),"direct audio link offers transcription")
+    let directVideo=ContentDetector.detect(text:"https://example.com/clip.mp4")
+    try check(ActionResolver.actions(for:directVideo).contains(.extractAudio),"direct video link offers audio extraction")
+    try check(ContentDetector.detect(urls:[URL(string:"ftp://example.com/movie.mp4")!]).references.isEmpty,"unsupported scheme from drag or clipboard is rejected")
+    let doubleImage=ContentDetector.detect(urls:[URL(fileURLWithPath:"/photo.jpg"),URL(fileURLWithPath:"/photo.png")])
+    let defaultsName="CopyBar-QuickOptions-"+UUID().uuidString
+    let quickDefaults=UserDefaults(suiteName:defaultsName)!
+    defer { quickDefaults.removePersistentDomain(forName:defaultsName) }
+    let compress=ActionOptions.suggested(for:.compress,content:doubleImage,defaults:quickDefaults)
+    try check(compress.format.isEmpty && compress.width==0,"quick image compression preserves per-file format and dimensions")
+    quickDefaults.set("png",forKey:"smartLastFormat.image")
+    let convert=ActionOptions.suggested(for:.convert,content:doubleImage,defaults:quickDefaults)
+    try check(convert.format=="png" && convert.width==0,"quick conversion uses last format without resizing")
+    let instagram=ActionOptions.suggested(for:.instagram,content:doubleImage,defaults:quickDefaults)
+    try check(instagram.width==1440 && instagram.quality==99 && instagram.convertSRGB && !instagram.preserveMetadata,"quick Instagram retains Post defaults")
+    quickDefaults.set("wav",forKey:"smartAudioFormat")
+    try check(ActionOptions.suggested(for:.extractAudio,content:directVideo,defaults:quickDefaults).format=="wav","quick extraction follows preferred audio format")
+    let visible=CGRect(x:-1200,y:20,width:1200,height:400)
+    let compact=SuggestionLayout.frame(in:visible,expanded:false),expanded=SuggestionLayout.frame(in:visible,expanded:true)
+    try check(visible.contains(compact) && visible.contains(expanded) && compact.maxX==expanded.maxX && compact.maxY==expanded.maxY,"popup stays anchored inside the selected screen")
+    try check(!SmartAction.open.hasOptions && !SmartAction.download.hasOptions && SmartAction.transcribe.hasOptions,"only configurable actions expose settings")
+    do {
+        let defaults=UserDefaults.standard
+        let previous=defaults.object(forKey:"smartMedia")
+        defer { if let previous { defaults.set(previous,forKey:"smartMedia") } else { defaults.removeObject(forKey:"smartMedia") } }
+        defaults.set(false,forKey:"smartMedia")
+        try check(!ActionResolver.actions(for:directAudio).contains(.transcribe) && ActionResolver.actions(for:directAudio).contains(.download),"remote processing respects disabled media downloads")
+        try check(ActionResolver.actions(for:ContentDetector.detect(text:"https://youtu.be/abc")) == [.open],"disabled media downloads hide network processing actions")
+    }
     let concealed=await ClipboardMonitor.isPrivate(types:["org.nspasteboard.ConcealedType"],source:nil)
     try check(concealed,"concealed clipboard excluded")
     for path in ["../escape","/absolute","a/../../outside","C:\\outside"] {
@@ -36,6 +69,13 @@ func runSmartValidation(includeGraphics:Bool=true,logger:@escaping @Sendable(Str
     guard let nativeSource=CGImageSourceCreateWithURL(native as CFURL,nil),let resized=CGImageSourceCreateImageAtIndex(nativeSource,0,nil) else { throw ToolkitError.verification }
     try check(resized.width==1080 && resized.height==810,"native resize aspect ratio")
     try check(resized.colorSpace?.name==image.colorSpace?.name,"native profile preserved")
+    var directRecord=JobRecord(source:ContentReference(URL(string:"https://example.com/photo.png")!),kind:.directURL,action:.resize,options:options)
+    directRecord.stage=1;directRecord.intermediate=[fixture]
+    let directRoot=try StorageManager.directory(root.appendingPathComponent("DirectResults"))
+    try await WorkflowEngine.run(directRecord,root:directRoot,cleanup:false,cacheRoot:root) { _ in }
+    let directFiles=try FileManager.default.contentsOfDirectory(at:directRoot.appendingPathComponent("Images"),includingPropertiesForKeys:nil)
+    guard let directFile=directFiles.first,let directSource=CGImageSourceCreateWithURL(directFile as CFURL,nil),let directResized=CGImageSourceCreateImageAtIndex(directSource,0,nil) else { throw ToolkitError.verification }
+    try check(directFiles.count==1 && directResized.width==1080,"direct image checkpoint is processed before publication")
     let integrated=try await ImageEngine.process(fixture,action:.instagram,options:options,into:try StorageManager.directory(root.appendingPathComponent("Integrated"))) {_ in}
     var settings=ProcessingSettings();settings.width=1080;settings.quality=99
     let reference=try PostEngine.export(JobRequest(source:fixture,destination:try StorageManager.directory(root.appendingPathComponent("Post")),settings:settings)).output

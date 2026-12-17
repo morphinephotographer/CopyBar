@@ -31,7 +31,7 @@ enum S {
         case .download: return tr("Download", "Скачать", "Завантажити")
         case .video: return tr("Video", "Видео", "Відео")
         case .audio: return tr("Audio", "Аудио", "Аудіо")
-        case .transcribe: return tr("Text", "Текст", "Текст")
+        case .transcribe: return tr("Transcribe", "Распознать речь", "Розпізнати мовлення")
         case .smallVideo: return tr("Download & compress", "Скачать и сжать", "Завантажити та стиснути")
         case .lecture: return tr("Lecture · audio + TXT + SRT", "Лекция · аудио + TXT + SRT", "Лекція · аудіо + TXT + SRT")
         case .podcast: return tr("Podcast · MP3 + text", "Подкаст · MP3 + текст", "Подкаст · MP3 + текст")

@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.8.0 preview (build 25)
+
+- Context panel with one-click queueing, visible defaults, settings and confirmation.
+- Preserve an interacting panel and anchor its expanded view to the original screen.
+- Recognize URL clipboard objects and direct image, audio and video links.
+- Download direct media through the native downloader before applying local actions.
+- Respect media and transcription preferences; avoid incompatible mixed-batch formats.
+- Reuse last conversion format without accidentally resizing images.
+
 ## 0.7.9 preview (build 24)
 
 - Wait for URLSession resume data before releasing a cancelled download slot.

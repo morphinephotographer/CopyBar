@@ -37,7 +37,7 @@ struct JobRecord:Codable,Identifiable,Sendable {
     var issue:String?
     var sources:[ContentReference] { [source]+(additionalSources ?? []) }
     var speech:Bool { [.transcribe,.lecture,.podcast].contains(action) || options.customSteps.contains(.transcribe) }
-    var videoEncode:Bool { action == .smallVideo || kind == .video && [.convert,.compress].contains(action) }
+    var videoEncode:Bool { action == .smallVideo || (kind == .video || kind == .directURL && ContentDetector.fileKind(source.url.pathExtension) == .video) && [.convert,.compress].contains(action) }
 }
 private final class JobPersistence:@unchecked Sendable {
     private let lock=NSLock()
@@ -72,21 +72,24 @@ final class SmartTaskManager:ObservableObject {
             var r=record;if r.state.running || r.state == .pending { r.state = .paused;r.issue=S.interrupted };return r
         }
     }
-    func enqueue(_ content:DetectedContent,action:SmartAction,options:ActionOptions) {
+    enum EnqueueResult:Equatable { case queued,alreadyQueued,rejected }
+    @discardableResult
+    func enqueue(_ content:DetectedContent,action:SmartAction,options:ActionOptions) -> EnqueueResult {
         do {
-            _ = try options.validated();guard content.references.count==content.kinds.count,ActionResolver.actions(for:content).contains(action) else { throw ToolkitError.invalid }
-            guard !shuttingDown else { return }
+            _ = try options.validated();guard !action.immediate,content.references.count==content.kinds.count,ActionResolver.actions(for:content).contains(action) else { throw ToolkitError.invalid }
+            guard !shuttingDown else { return .rejected }
+            var added=false
             let batches = action == .createArchive ? [Array(content.references.indices)] : content.references.indices.map { [$0] }
             for batch in batches {
                 guard let index=batch.first else { continue }
                 let references=batch.map { content.references[$0] },urls=Set(references.map(\.url))
                 if !jobs.contains(where:{ !$0.state.terminal && Set($0.sources.map(\.url))==urls && $0.action==action && $0.options==options }) {
                     var record=JobRecord(source:references[0],kind:content.kinds[index],action:action,options:options)
-                    if references.count>1 { record.additionalSources=Array(references.dropFirst()) };jobs.append(record)
+                    if references.count>1 { record.additionalSources=Array(references.dropFirst()) };jobs.append(record);added=true
                 }
             }
-            persist();schedule()
-        } catch { errorMessage=error.localizedDescription }
+            if added { persist();schedule() };return added ? .queued:.alreadyQueued
+        } catch { errorMessage=error.localizedDescription;return .rejected }
     }
     private func persist() {
         revision+=1;let r=revision,snapshot=jobs
@@ -185,7 +188,7 @@ enum WorkflowEngine {
                 files=record.sources.map { $0.resolve() }
                 guard files.allSatisfy({$0.isFileURL && FileManager.default.fileExists(atPath:$0.path)}) else { throw ToolkitError.unavailable }
             }
-            else if record.action == .download {
+            else if record.action == .download || record.kind == .directURL {
                 await event(.state(.downloading,0,0));files=[try await NativeDownloadEngine().fetch(source,directory:try StorageManager.directory(directory.appendingPathComponent("Download"))) { p in Task { await event(.state(.downloading,p.fraction,p.bytesPerSecond)) } }]
             } else {
                 await event(.state(.downloading,0,0));files=try await MediaDownloadEngine.download(source,action:record.action,options:record.options,into:try StorageManager.directory(directory.appendingPathComponent("Download")),resumeJob:record.id) { fraction in Task { await event(.state(.downloading,fraction,0)) } }
@@ -197,7 +200,7 @@ enum WorkflowEngine {
             if record.action == .createArchive {
                 await event(.state(.compressing,0,0))
                 files=[try await ArchiveEngine.create(files,format:record.options.format.isEmpty ? "zip":record.options.format,into:directory)]
-            } else if source.isFileURL || record.speech || record.action == .smallVideo || !record.options.customSteps.isEmpty {
+            } else if source.isFileURL || (record.kind == .directURL && record.action != .download) || record.speech || record.action == .smallVideo || !record.options.customSteps.isEmpty {
                 var results:[URL]=[]
                 for (index,file) in files.enumerated() {
                     try Task.checkCancellation();let work=try StorageManager.directory(directory.appendingPathComponent("Process-\(index)-\(UUID().uuidString)"))
@@ -226,12 +229,12 @@ enum WorkflowEngine {
             try Task.checkCancellation()
             if index<record.outputs.count,FileManager.default.fileExists(atPath:record.outputs[index].path) {
                 let existing=record.outputs[index]
-                if ContentDetector.kind(existing) == .audio { audio=existing }
+                if [.audio,.video].contains(ContentDetector.kind(existing)) { audio=existing }
                 continue
             }
             if record.speech,file.pathExtension=="json",let audio,let data=try? Data(contentsOf:file),var transcript=try? JSONDecoder().decode(Transcript.self,from:data) { transcript.source=audio;try transcript.rendered("json").write(to:file,options:.atomic) }
             let output=try StorageManager.publish(file,category:category(file,action:record.action),root:root)
-            if ContentDetector.kind(output) == .audio { audio=output };await event(.output(index,output))
+            if [.audio,.video].contains(ContentDetector.kind(output)) { audio=output };await event(.output(index,output))
         }
         try Task.checkCancellation();if cleanup { try? FileManager.default.removeItem(at:directory) }
     }

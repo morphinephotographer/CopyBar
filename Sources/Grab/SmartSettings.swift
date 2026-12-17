@@ -68,6 +68,37 @@ struct ActionOptions: Codable, Equatable, Sendable {
               subtitleLanguage.range(of:"^[a-zA-Z0-9,-]+$",options:.regularExpression) != nil else { throw ToolkitError(.invalid) }
         return self
     }
+    static func suggested(for action:SmartAction,content:DetectedContent,defaults:UserDefaults = .standard) -> Self {
+        var value=Self()
+        value.preset=MediaPreset(rawValue:defaults.string(forKey:"smartPreset") ?? "balanced") ?? .balanced
+        value.language=defaults.string(forKey:"smartLanguage") ?? "auto"
+        value.model=defaults.string(forKey:"smartModel") ?? "small"
+        value.hardware=defaults.object(forKey:"smartHardware") as? Bool ?? true
+        let kind=content.processingKind
+        let imageFormats=["jpg","jpeg","png","heic","tif","tiff"]
+        let videoFormats=["mp4","mov","mkv","webm","avi"]
+        let audioFormats=["m4a","mp3","wav","aiff","flac","ogg","opus"]
+        let videoDefault=defaults.string(forKey:"smartVideoFormat") ?? "mp4"
+        let audioDefault=defaults.string(forKey:"smartAudioFormat") ?? "m4a"
+        if action == .instagram {
+            value.width=1440;value.quality=99;value.convertSRGB=true;value.preserveMetadata=false
+        } else if action == .convert {
+            let supported=kind == .image ? imageFormats:kind == .audio ? audioFormats:videoFormats
+            let fallback=kind == .image ? "jpg":kind == .audio ? audioDefault:videoDefault
+            let last=defaults.string(forKey:"smartLastFormat."+kind.rawValue) ?? fallback
+            let normalized=last == "jpeg" ? "jpg":last == "tif" ? "tiff":last
+            value.format=supported.contains(normalized) ? normalized:(supported.contains(fallback) ? fallback:supported[0])
+            if kind == .image { value.width=0 }
+        } else if [.video,.smallVideo].contains(action) {
+            value.format=["mp4","mkv"].contains(videoDefault) ? videoDefault:"mp4"
+        } else if [.audio,.extractAudio].contains(action) {
+            value.format=audioFormats.contains(audioDefault) ? audioDefault:"m4a"
+        } else if [.compress,.resize].contains(action),kind == .image {
+            value.format=content.references.allSatisfy { imageFormats.contains($0.url.pathExtension.lowercased()) } ? "":"png"
+            if action == .compress { value.width=0 }
+        } else if action == .createArchive { value.format="zip" }
+        return value
+    }
     static var current: Self {
         var value = Self()
         let d = UserDefaults.standard

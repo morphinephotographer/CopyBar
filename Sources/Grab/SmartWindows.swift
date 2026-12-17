@@ -10,32 +10,56 @@ typealias LocalState<Value> = SwiftUI.State<Value>
     override var canBecomeKey:Bool { true }
     override var canBecomeMain:Bool { false }
 }
+enum SuggestionLayout {
+    static let compactHeight:CGFloat=246
+    static let expandedHeight:CGFloat=480
+    static func frame(in visible:CGRect,expanded:Bool) -> CGRect {
+        let width=min(360,max(1,visible.width-24))
+        let height=min(expanded ? expandedHeight:compactHeight,max(1,visible.height-24))
+        return CGRect(x:visible.maxX-width-12,y:visible.maxY-height-12,width:width,height:height)
+    }
+}
+
 @MainActor final class SmartWindows {
     static let shared=SmartWindows()
     private var windows:[String:NSWindow]=[:]
     private var panel:NSPanel?
+    private var panelScreen:CGRect?
     private var expiry:Task<Void,Never>?
     private var hovered=false,interacting=false
     private var generation=UUID()
     func suggest(_ content:DetectedContent,force:Bool=false,action:SmartAction?=nil) {
-        guard force || UserDefaults.standard.bool(forKey:"smartFloating") else { return }
-        expiry?.cancel();panel?.orderOut(nil);hovered=false;interacting=false;generation=UUID()
-        let window=SuggestionPanel(contentRect:CGRect(x:0,y:0,width:360,height:148),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
+        guard force || UserDefaults.standard.bool(forKey:"smartFloating"),!ActionResolver.actions(for:content).isEmpty else { return }
+        // Copying another item still adds it to History; keep a panel the user is using.
+        guard force || panel==nil || (!hovered && !interacting) else { return }
+        dismiss()
+        guard let frame=(NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main)?.visibleFrame else { return }
+        let stamp=generation
+        panelScreen=frame
+        let window=SuggestionPanel(contentRect:SuggestionLayout.frame(in:frame,expanded:false),styleMask:[.borderless,.nonactivatingPanel],backing:.buffered,defer:false)
         window.backgroundColor = .clear;window.isOpaque=false;window.hasShadow=true;window.level = .floating;window.hidesOnDeactivate=false
         window.becomesKeyOnlyIfNeeded=true;window.isReleasedWhenClosed=false;window.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
-        window.contentView=NSHostingView(rootView:SmartSuggestionView(content:content,initial:action,onInteraction:{ [weak self] in self?.interacting=true;self?.expiry?.cancel();self?.resize(480) },onHover:{ [weak self] value in self?.hovered=value;self?.armExpiry() },onClose:{ [weak self] in self?.dismiss() }))
-        panel=window;resize(148);window.orderFrontRegardless();armExpiry()
+        panel=window
+        window.contentView=NSHostingView(rootView:SmartSuggestionView(content:content,initial:action,onMode:{ [weak self] value in
+            guard let self,self.generation==stamp else { return };self.interacting=value;self.resize(expanded:value);self.armExpiry()
+        },onHover:{ [weak self] value in
+            guard let self,self.generation==stamp else { return };self.hovered=value;self.armExpiry()
+        },onClose:{ [weak self] in guard let self,self.generation==stamp else { return };self.dismiss() }))
+        window.orderFrontRegardless();armExpiry()
     }
-    private func resize(_ height:CGFloat) {
-        guard let panel,let frame=(NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main)?.visibleFrame else { return }
-        panel.setFrame(CGRect(x:frame.maxX-380,y:max(frame.minY+12,frame.maxY-height-12),width:360,height:min(height,frame.height-24)),display:true)
+    private func resize(expanded:Bool) {
+        guard let panel,let frame=panelScreen else { return }
+        panel.setFrame(SuggestionLayout.frame(in:frame,expanded:expanded),display:true)
     }
     private func armExpiry() {
         expiry?.cancel();guard !hovered,!interacting else { return }
         let stamp=generation,seconds=max(2,min(60,UserDefaults.standard.double(forKey:"smartDuration")))
         expiry=Task { try? await Task.sleep(for:.seconds(seconds));guard !Task.isCancelled,generation==stamp,!hovered,!interacting else { return };dismiss() }
     }
-    func dismiss() { expiry?.cancel();panel?.orderOut(nil);panel=nil }
+    func dismiss() {
+        expiry?.cancel();expiry=nil;generation=UUID();hovered=false;interacting=false
+        panel?.orderOut(nil);panel?.contentView=nil;panel=nil;panelScreen=nil
+    }
     private func show<V:View>(_ key:String,title:String,size:CGSize,view:V) {
         let window=windows[key] ?? NSWindow(contentRect:CGRect(origin:.zero,size:size),styleMask:[.titled,.closable,.resizable,.fullSizeContentView],backing:.buffered,defer:false)
         window.title=title;window.titlebarAppearsTransparent=true;window.isReleasedWhenClosed=false;window.contentView=NSHostingView(rootView:view);window.setContentSize(size);window.minSize=CGSize(width:340,height:300);window.center();windows[key]=window
@@ -54,56 +78,170 @@ typealias LocalState<Value> = SwiftUI.State<Value>
     }
 }
 func ToolkitContent(_ urls:[URL],text:String="")->DetectedContent {
-    let kinds=urls.map { (try? $0.resourceValues(forKeys:[.isDirectoryKey]).isDirectory)==true ? ContentKind.folder:ContentDetector.kind($0) }
-    return .init(text:text,references:urls.map(ContentReference.init),kinds:kinds)
+    ContentDetector.detect(text:text,urls:urls)
 }
+
 private struct SmartSuggestionView:View {
     let content:DetectedContent
     var initial:SmartAction?
-    let onInteraction:()->Void
+    let onMode:(Bool)->Void
     let onHover:(Bool)->Void
     let onClose:()->Void
     @LocalState private var selection:SmartAction?
     @LocalState private var options=ActionOptions.current
     @LocalState private var metadata:MediaMetadata?
+    @LocalState private var metadataTask:Task<Void,Never>?
     @LocalState private var loading=false
     @LocalState private var error=""
+    @LocalState private var confirmation:String?
     @AppStorage("appTheme") private var theme="system"
+    private var actions:[SmartAction] { ActionResolver.actions(for:content) }
+    private var kind:ContentKind { content.processingKind }
+    private var icon:String {
+        switch kind {
+        case .mediaURL,.website,.directURL:return "link"
+        case .image:return "photo"
+        case .video:return "film"
+        case .audio:return "waveform"
+        case .folder:return "folder"
+        case .archive:return "archivebox"
+        default:return "doc"
+        }
+    }
+    private var sourceCaption:String {
+        switch kind {
+        case .mediaURL:return tr("Media link","Ссылка на медиа","Посилання на медіа")
+        case .website:return tr("Web link","Веб-ссылка","Вебпосилання")
+        case .directURL:return tr("File link","Ссылка на файл","Посилання на файл")
+        case .image:return tr("Image","Изображение","Зображення")
+        case .video:return tr("Video","Видео","Відео")
+        case .audio:return tr("Audio","Аудио","Аудіо")
+        case .folder:return tr("Folder","Папка","Папка")
+        case .archive:return tr("Archive","Архив","Архів")
+        case .pdf:return "PDF"
+        default:return tr("File","Файл","Файл")
+        }
+    }
+    private var sourceTitle:String {
+        if content.references.count==1,let ref=content.references.first,content.primary == .directURL,!ref.url.lastPathComponent.isEmpty { return ref.url.lastPathComponent }
+        return content.title
+    }
     var body:some View {
-        VStack(alignment:.leading,spacing:12) {
-            HStack { Text("CopyBar").font(.system(size:15,weight:.semibold));Spacer();Button(action:onClose) { Image(systemName:"xmark") }.buttonStyle(.plain).help(S.close) }
-            Text(metadata?.title ?? content.title).font(.system(size:12)).foregroundStyle(.secondary).lineLimit(2)
-            if let selection {
+        VStack(alignment:.leading,spacing:8) {
+            HStack(spacing:8) {
+                if selection != nil { Button { back() } label:{ Image(systemName:"chevron.left") }.buttonStyle(.plain).accessibilityLabel(tr("Back","Назад","Назад")) }
+                Text("CopyBar").font(.system(size:15,weight:.semibold))
+                Spacer()
+                Button(action:onClose) { Image(systemName:"xmark").frame(width:24,height:24) }.buttonStyle(.plain).help(S.close).accessibilityLabel(S.close)
+            }
+            HStack(spacing:10) {
+                Image(systemName:icon).font(.system(size:21,weight:.medium)).foregroundStyle(.secondary).frame(width:36,height:36)
+                    .background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
+                VStack(alignment:.leading,spacing:2) {
+                    Text(metadata?.title ?? sourceTitle).font(.system(size:13,weight:.medium)).lineLimit(1).truncationMode(.middle)
+                    Text(content.references.count>1 ? tr("Multiple items","Несколько объектов","Кілька об’єктів"):sourceCaption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength:0)
+            }
+            if let confirmation {
+                Spacer(minLength:4)
+                Label(confirmation,systemImage:"checkmark.circle.fill").font(.system(size:15,weight:.medium)).foregroundStyle(Color.accentColor)
+                Spacer(minLength:4)
+                Button(S.tasks) { SmartWindows.shared.tasks();onClose() }.buttonStyle(.borderedProminent)
+            } else if let selection {
                 ScrollView {
-                    SmartOptionsView(kind:content.primary,action:selection,options:$options,metadata:metadata)
-                    if let ref=content.references.first,!ref.url.isFileURL,selection != .download {
-                        Button { loading=true;Task { do { metadata=try await MediaDownloadEngine.metadata(ref.url) } catch { self.error=error.localizedDescription };loading=false } } label:{ Label(tr("Load available formats","Получить доступные форматы","Отримати доступні формати"),systemImage:"list.bullet") }.disabled(loading)
+                    SmartOptionsView(kind:kind,action:selection,options:$options,metadata:metadata)
+                    if [.mediaURL,.website].contains(content.primary),let ref=content.references.first {
+                        Button { loadMetadata(ref.url) } label:{ Label(tr("Load available formats","Получить доступные форматы","Отримати доступні формати"),systemImage:"list.bullet") }.disabled(loading)
+                        if loading { ProgressView().controlSize(.small) }
                         if let image=metadata?.thumbnail { AsyncImage(url:image) { photo in photo.resizable().scaledToFit() } placeholder:{ ProgressView() }.frame(maxHeight:100) }
-                        if let duration=metadata?.duration { Text(Duration.seconds(duration).formatted(.time(pattern:.hourMinuteSecond))).font(.caption).foregroundStyle(.secondary) }
+                        if let duration=metadata?.duration,duration.isFinite,duration>=0 { Text(Duration.seconds(duration).formatted(.time(pattern:.hourMinuteSecond))).font(.caption).foregroundStyle(.secondary) }
                     }
                 }
                 if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red).lineLimit(3) }
-                HStack { Button { SmartWindows.shared.dependencies() } label:{ Image(systemName:"shippingbox") }.help(S.models);Spacer();Button(S.start) { if selection == .convert { UserDefaults.standard.set(options.format,forKey:"smartLastFormat."+content.primary.rawValue) };SmartTaskManager.shared.enqueue(content,action:selection,options:options);SmartWindows.shared.tasks();onClose() }.buttonStyle(.borderedProminent) }
-            } else {
-                HStack(spacing:6) {
-                    ForEach(Array(ActionResolver.actions(for:content).prefix(3))) { action in Button { choose(action) } label:{ Label(action.title,systemImage:action.symbol).font(.system(size:11)).frame(maxWidth:.infinity).padding(.vertical,5) }.buttonStyle(.bordered) }
-                    Menu { ForEach(Array(ActionResolver.actions(for:content).dropFirst(3))) { action in Button(action.title) { choose(action) } } } label:{ Image(systemName:"ellipsis") }.menuStyle(.borderlessButton).fixedSize()
+                HStack {
+                    Button { SmartWindows.shared.dependencies() } label:{ Image(systemName:"shippingbox") }.help(S.models)
+                    Spacer()
+                    Button(S.start) { submit(selection,options:options) }.buttonStyle(.borderedProminent)
                 }
+            } else {
+                VStack(spacing:4) {
+                    ForEach(Array(actions.prefix(3))) { action in
+                        HStack(spacing:4) {
+                            Button { submit(action,options:ActionOptions.suggested(for:action,content:content)) } label:{
+                                HStack(spacing:7) {
+                                    Image(systemName:action.symbol).frame(width:18)
+                                    Text(action.title).lineLimit(1)
+                                    Spacer(minLength:3)
+                                    if let detail=summary(action) { Text(detail).font(.caption2).foregroundStyle(.secondary).lineLimit(1) }
+                                }.font(.system(size:12,weight:.medium)).padding(.horizontal,8).frame(height:30).contentShape(Rectangle())
+                            }.buttonStyle(.plain).help(action.title)
+                            if action.hasOptions {
+                                Button { choose(action) } label:{ Image(systemName:"slider.horizontal.3").font(.system(size:12)).frame(width:28,height:30) }.buttonStyle(.plain)
+                                    .help(S.settings+" · "+action.title).accessibilityLabel(S.settings+" · "+action.title)
+                            }
+                        }.background(.primary.opacity(0.06),in:RoundedRectangle(cornerRadius:8))
+                    }
+                }
+                if !error.isEmpty { Text(error).font(.caption).foregroundStyle(.red).lineLimit(1) }
+                Spacer(minLength:0)
+                HStack {
+                    Button { SmartWindows.shared.tasks();onClose() } label:{ Label(S.tasks,systemImage:"tray") }.buttonStyle(.plain)
+                    Spacer()
+                    if actions.count>3 {
+                        Menu(tr("More","Ещё","Ще")) {
+                            ForEach(Array(actions.dropFirst(3))) { action in Button(action.title) { if action.hasOptions { choose(action) } else { submit(action,options:ActionOptions.suggested(for:action,content:content)) } } }
+                        }.menuStyle(.borderlessButton).fixedSize()
+                    }
+                }.font(.system(size:11)).foregroundStyle(.secondary)
             }
-        }.padding(16).frame(width:360,height:selection==nil ? 148:480).modifier(GlassPanel(radius:22)).clipShape(RoundedRectangle(cornerRadius:22))
-            .onHover(perform:onHover).onAppear { if let initial { choose(initial) } }
+        }.padding(14).frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading).modifier(GlassPanel(radius:22)).clipShape(RoundedRectangle(cornerRadius:22))
+            .onHover(perform:onHover).onAppear { if let initial,actions.contains(initial) { if initial.hasOptions { choose(initial) } else { submit(initial,options:ActionOptions.suggested(for:initial,content:content)) } } }
+            .onDisappear { metadataTask?.cancel() }
             .preferredColorScheme(theme=="dark" ? .dark:theme=="light" ? .light:nil)
     }
+    private func summary(_ action:SmartAction)->String? {
+        let value=ActionOptions.suggested(for:action,content:content)
+        switch action {
+        case .video,.smallVideo:return value.format.uppercased()+" · "+String(value.maxHeight)+"p"
+        case .audio,.extractAudio:return value.format.uppercased()+" · "+String(value.bitrate)+" kbps"
+        case .transcribe,.lecture,.podcast:return value.model
+        case .convert,.createArchive:return value.format.uppercased()
+        case .resize:return String(value.width)+" px"
+        case .compress:return kind == .image ? (value.format.isEmpty ? String(value.quality)+"%":value.format.uppercased()):value.preset.title
+        case .instagram:return String(value.width)+" px"
+        default:return nil
+        }
+    }
+    private func cancelMetadata() { metadataTask?.cancel();metadataTask=nil;loading=false;metadata=nil }
+    private func back() { cancelMetadata();selection=nil;error="";onMode(false) }
+    private func loadMetadata(_ url:URL) {
+        cancelMetadata();error="";loading=true
+        metadataTask=Task {
+            do { let result=try await MediaDownloadEngine.metadata(url);try Task.checkCancellation();metadata=result }
+            catch { if !Task.isCancelled { self.error=error.localizedDescription } }
+            if !Task.isCancelled { loading=false }
+        }
+    }
     private func choose(_ action:SmartAction) {
+        guard actions.contains(action) else { error=S.invalid;return }
+        cancelMetadata();error="";options=ActionOptions.suggested(for:action,content:content);selection=action;onMode(true)
+    }
+    private func submit(_ action:SmartAction,options:ActionOptions) {
+        guard actions.contains(action) else { error=S.invalid;return }
         if action == .open { for ref in content.references { NSWorkspace.shared.open(ref.resolve()) };onClose();return }
         if action == .copyLink { let board=NSPasteboard.general;board.clearContents();board.setString(content.references.map{$0.url.absoluteString}.joined(separator:"\n"),forType:.string);ClipboardMonitor.shared.suppressCurrentWrite();onClose();return }
-        options=ActionOptions.current
-        if action == .instagram { options.width=1440;options.quality=99;options.convertSRGB=true;options.preserveMetadata=false }
-        if action == .convert || action == .video || action == .smallVideo { options.format=content.primary == .image ? "jpg":content.primary == .audio ? "m4a":(UserDefaults.standard.string(forKey:"smartVideoFormat") ?? "mp4") }
-        if action == .convert,let last=UserDefaults.standard.string(forKey:"smartLastFormat."+content.primary.rawValue),!last.isEmpty { options.format=last }
-        if action == .audio || action == .extractAudio { options.format=UserDefaults.standard.string(forKey:"smartAudioFormat") ?? "m4a" }
-        if action == .compress,content.primary == .image { options.format=content.references.first?.url.pathExtension.lowercased() ?? "jpg";options.width=0 }
-        if action == .createArchive { options.format="zip" };selection=action;onInteraction()
+        let manager=SmartTaskManager.shared
+        let result=manager.enqueue(content,action:action,options:options)
+        switch result {
+        case .rejected:
+            error=manager.errorMessage.isEmpty ? S.invalid:manager.errorMessage
+            if selection==nil { self.options=options;selection=action;onMode(true) }
+        case .queued,.alreadyQueued:
+            if action == .convert { UserDefaults.standard.set(options.format,forKey:"smartLastFormat."+kind.rawValue) }
+            confirmation = result == .queued ? tr("Added to tasks","Добавлено в задачи","Додано до завдань"):tr("Already in tasks","Уже в задачах","Вже у завданнях")
+            cancelMetadata();selection=nil;error="";onMode(false)
+        }
     }
 }
 struct SmartOptionsView:View {
@@ -162,7 +300,7 @@ struct SmartOptionsView:View {
                 }
                 if let formats=metadata?.formats,action == .video,!options.playlist { Picker(tr("Available format","Доступный формат","Доступний формат"),selection:$options.formatID) { Text(S.automatic).tag("");ForEach(formats.filter { $0.vcodec != "none" }) { Text($0.title).tag($0.format_id) } } }
             }
-            if kind == .video || action == .video || action == .smallVideo {
+            if (kind == .video && [.compress,.convert].contains(action)) || action == .video || action == .smallVideo {
                 DisclosureGroup(tr("Workflow","Сценарий","Сценарій")) {
                     Toggle(tr("Then extract audio","Затем извлечь аудио","Потім витягти аудіо"),isOn:Binding(get:{options.customSteps.contains(.extractAudio)},set:{options.customSteps=$0 ? [.extractAudio]:[]}))
                     Toggle(tr("Then transcribe","Затем распознать речь","Потім розпізнати мовлення"),isOn:Binding(get:{options.customSteps.contains(.transcribe)},set:{options.customSteps=$0 ? [.extractAudio,.transcribe]:[]}))

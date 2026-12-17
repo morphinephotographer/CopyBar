@@ -5,7 +5,7 @@
 
 **English** · [Українська](docs/README.uk.md) · [Русский](docs/README.ru.md)
 
-## Smart Toolkit preview - 0.7.9
+## Smart Toolkit preview - 0.8.0
 
 This branch extends CopyBar with private clipboard classification, contextual
 actions, drag/drop, persistent tasks, native processing, Post and local Whisper
@@ -13,6 +13,8 @@ adapters. Optional tools/models install on demand. The current implementation
 and actual Mac tests are documented in [TEST_REPORT.md](TEST_REPORT.md). This
 preview does not complete every item in the full specification. Stable 0.6.3
 instructions below refer to the existing release. Build with `zsh scripts/build.sh`.
+
+Click a suggested action to queue it with the displayed defaults, or use its adjacent settings control to customize the job. Direct media file URLs are downloaded natively before processing. Mixed file batches expose only compatible actions.
 
 Media actions install missing yt-dlp/FFmpeg/FFprobe components on demand after
 an explicit user action; YouTube metadata additionally installs Deno if needed.

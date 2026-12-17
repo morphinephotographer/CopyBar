@@ -1,6 +1,10 @@
+# 0.8.0 build 25 validation status
+
+New deterministic checks cover contextual actions, direct media checkpoint processing, option defaults, duplicate queue feedback and panel geometry. macOS CI validation pending.
+
 # 0.7.9 build 24 validation status
 
-New tests cover cancellation callback ordering, pause/cancel precedence, retry after cancellation and empty checkpoints. macOS CI validation is pending.
+New tests cover cancellation callback ordering, pause/cancel precedence, retry after cancellation and empty checkpoints. macOS CI run 50018639504 passed 45 deterministic and 114 smart checks (159 total).
 
 # UX2 validation status (build 23)
 

@@ -85,8 +85,10 @@ func runArchiveValidation(root:URL,logger:@escaping @Sendable(String)->Void) asy
     let queueURL=work.appendingPathComponent("queue/tasks.json"),queueCache=work.appendingPathComponent("QueueCache"),queueOutput=work.appendingPathComponent("Results")
     let manager=await SmartTaskManager(storageURL:queueURL,cacheRoot:queueCache,outputRoot:queueOutput,cleanupEnabled:false)
     let options:ActionOptions={ var options=ActionOptions();options.format="zip";return options }()
-    await manager.enqueue(batch,action:.createArchive,options:options)
-    await manager.enqueue(batch,action:.createArchive,options:options)
+    let enqueueResults=await MainActor.run {
+        [manager.enqueue(batch,action:.createArchive,options:options),manager.enqueue(batch,action:.createArchive,options:options)]
+    }
+    try check(enqueueResults == [.queued,.alreadyQueued],"quick enqueue reports duplicate jobs accurately")
     try check(await manager.jobs.count==1,"multi-file selection creates one deduplicated queue job")
     func finished(_ manager:SmartTaskManager) async throws -> JobRecord {
         let deadline=Date().addingTimeInterval(15)

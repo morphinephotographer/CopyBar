@@ -16,12 +16,22 @@ struct ContentReference: Codable, Hashable, Sendable {
         return (try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI], relativeTo: nil, bookmarkDataIsStale: &stale)) ?? url
     }
 }
-enum ContentKind: String, Codable, Sendable { case text, website, mediaURL, directURL, video, audio, image, pdf, archive, folder }
+enum ContentKind: String, Codable, Hashable, Sendable { case text, website, mediaURL, directURL, video, audio, image, pdf, archive, folder }
 struct DetectedContent: Codable, Sendable {
     var text: String
     var references: [ContentReference]
     var kinds: [ContentKind]
     var primary: ContentKind { kinds.first ?? .text }
+    var processingKinds: [ContentKind] {
+        zip(references,kinds).map { reference,kind in
+            if kind == .directURL {
+                let type=ContentDetector.fileKind(reference.url.pathExtension)
+                if [.image,.audio,.video].contains(type) { return type }
+            }
+            return kind
+        }
+    }
+    var processingKind: ContentKind { processingKinds.first ?? primary }
     var title: String { references.count > 1 ? "\(references.count) " + S.files : references.first.map { $0.url.isFileURL ? $0.url.lastPathComponent : ($0.url.host ?? $0.url.absoluteString) } ?? String(text.prefix(100)) }
     var signature: String {
         SHA256.hash(data: Data((references.isEmpty ? text : references.map { $0.url.absoluteString }.joined(separator: "\n")).utf8)).map { String(format: "%02x", $0) }.joined()
@@ -39,6 +49,7 @@ enum ContentDetector {
             let lines = text.split(whereSeparator: \.isNewline).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
             if !lines.isEmpty, lines.count <= 100, lines.allSatisfy({ validURL($0) != nil }) { resolved = lines.compactMap(validURL) }
         }
+        resolved = resolved.filter { $0.isFileURL || validURL($0.absoluteString) != nil }
         resolved = Array(NSOrderedSet(array: resolved).array as? [URL] ?? resolved).prefix(100).map { $0 }
         return DetectedContent(text: text, references: resolved.map(ContentReference.init), kinds: resolved.map(kind))
     }
@@ -78,6 +89,8 @@ enum SmartAction: String, Codable, CaseIterable, Identifiable, Sendable {
         default: return "arrow.down.circle"
         }
     }
+    var immediate: Bool { self == .open || self == .copyLink }
+    var hasOptions: Bool { ![.open,.copyLink,.download,.info,.extract,.extractText,.extractImages].contains(self) }
     var isDownload: Bool { [.download, .video, .audio, .smallVideo, .lecture, .podcast, .subtitles].contains(self) }
 }
 enum ActionResolver {
@@ -96,21 +109,32 @@ enum ActionResolver {
         }
     }
     static func actions(for content: DetectedContent) -> [SmartAction] {
-        guard SmartPreferences.enabled else { return [] }
-        var available = actions(for: content.primary).filter { a in
-            content.kinds.allSatisfy { actions(for: $0).contains(a) } &&
-            (!a.isDownload || SmartPreferences.mediaDownloads || a == .download) &&
+        guard SmartPreferences.enabled,!content.references.isEmpty,content.references.count==content.kinds.count,
+              content.references.allSatisfy({$0.url.isFileURL || ContentDetector.validURL($0.url.absoluteString) != nil}) else { return [] }
+        let choices = zip(content.references,content.kinds).map { reference,kind -> [SmartAction] in
+            if kind == .directURL {
+                let media=ContentDetector.fileKind(reference.url.pathExtension)
+                if [.image,.audio,.video].contains(media) { return [.download]+actions(for:media)+[.open,.copyLink] }
+            }
+            return actions(for:kind)
+        }
+        let heterogeneous=Set(content.processingKinds).count>1
+        let remote=content.references.contains { !$0.url.isFileURL }
+        var available = (choices.first ?? []).filter { a in
+            choices.allSatisfy { $0.contains(a) } &&
+            (!heterogeneous || [.info,.open,.copyLink,.download,.transcribe,.createArchive].contains(a)) &&
+            (!remote || SmartPreferences.mediaDownloads || [.download,.open,.copyLink].contains(a)) &&
             (![SmartAction.transcribe, .lecture, .podcast].contains(a) || SmartPreferences.transcription) &&
             (a != .extract || content.references.allSatisfy { ["zip","tar","gz","tgz"].contains($0.url.pathExtension.lowercased()) }) &&
             (a != .extractAudio || SmartPreferences.audioExtraction) &&
             (![SmartAction.compress, .smallVideo, .instagram].contains(a) || SmartPreferences.compression)
         }
-        if !content.references.isEmpty,content.references.count==content.kinds.count,
-           content.references.allSatisfy({$0.url.isFileURL}),!available.contains(.createArchive) {
+        if content.references.allSatisfy({$0.url.isFileURL}),!available.contains(.createArchive) {
             available.append(.createArchive)
         }
         return available
     }
+
 }
 
 @MainActor
@@ -118,7 +142,6 @@ final class ClipboardMonitor {
     static let shared = ClipboardMonitor()
     private var timer: Timer?
     private var change = NSPasteboard.general.changeCount
-    private var last = ""
     var onContent: ((DetectedContent) -> Void)?
     static let privateTypes = ["org.nspasteboard.ConcealedType", "org.nspasteboard.TransientType", "org.nspasteboard.AutoGeneratedType", "com.agilebits.onepassword", "com.typeit4me.clipping"]
     static func isPrivate(types: [String], source: String?) -> Bool {
@@ -144,8 +167,11 @@ final class ClipboardMonitor {
         guard board.changeCount != change else { return }
         change = board.changeCount
         guard SmartPreferences.enabled else { return }
-        guard !Self.isPrivate(types: (board.types ?? []).map(\.rawValue), source: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) else { last = ""; return }
-        let urls = (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        guard !Self.isPrivate(types: (board.types ?? []).map(\.rawValue), source: NSWorkspace.shared.frontmostApplication?.bundleIdentifier) else { return }
+        var urls = (board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+        if urls.isEmpty,board.types?.contains(.URL)==true {
+            urls = ((board.readObjects(forClasses:[NSURL.self],options:[:]) as? [URL]) ?? []).filter { !$0.isFileURL && ContentDetector.validURL($0.absoluteString) != nil }
+        }
         if urls.isEmpty,board.string(forType:.string)==nil,let type=board.availableType(from:[.png,.tiff]),let data=board.data(forType:type),data.count<=32*1024*1024 {
             let stamp=change
             Task {
@@ -157,14 +183,12 @@ final class ClipboardMonitor {
                         let url=root.appendingPathComponent(UUID().uuidString).appendingPathExtension(type == .png ? "png":"tiff")
                         try data.write(to:url,options:.atomic);return url
                     }.value
-                    guard self.change==stamp else { try? FileManager.default.removeItem(at:url);return };self.ingest(ToolkitContent([url]))
+                    guard self.change==stamp,NSPasteboard.general.changeCount==stamp else { try? FileManager.default.removeItem(at:url);return };self.ingest(ToolkitContent([url]))
                 } catch { /* A clipboard read must not interrupt the active app. */ }
             };return
         }
         let content = ContentDetector.detect(text: String((board.string(forType: .string) ?? "").prefix(20000)), urls: urls)
         guard !content.text.isEmpty || !content.references.isEmpty else { return }
-        guard content.signature != last else { return }
-        last = content.signature
         ingest(content)
     }
 }
