@@ -151,11 +151,25 @@ final class SmartTaskManager:ObservableObject {
             generations[id]=generation
             if let index=jobs.firstIndex(where:{$0.id==id}) { jobs[index].state = .preparing }
             active[id]=Task { [weak self] in
-                let worker=Task.detached { try await WorkflowEngine.run(record,root:root,cleanup:cleanup,cacheRoot:cacheRoot) { [weak self] event in await self?.event(event,id:id,generation:generation) } }
+                let worker=Task.detached { try await WorkflowEngine.run(record,root:root,cleanup:false,cacheRoot:cacheRoot) { [weak self] event in await self?.event(event,id:id,generation:generation) } }
                 do {
                     try await withTaskCancellationHandler { try await worker.value } onCancel:{ worker.cancel() }
                     try Task.checkCancellation()
-                    if let self,!self.shuttingDown,let index=self.jobs.firstIndex(where:{$0.id==id}) { self.jobs[index].state = .completed;self.jobs[index].progress=1;self.jobs[index].speed=0;self.onCompletion?(self.jobs[index]) }
+                    if let self,!self.shuttingDown,let index=self.jobs.firstIndex(where:{$0.id==id}) {
+                        self.jobs[index].state = .completed;self.jobs[index].progress=1;self.jobs[index].speed=0
+                        // Preserve checkpoints and export receipts until the
+                        // completed queue state is durably saved.
+                        let completed=self.jobs[index]
+                        self.revision+=1
+                        do {
+                            try self.persistence.save(self.jobs,revision:self.revision,to:self.storageURL)
+                            if cleanup {
+                                let folder=(cacheRoot ?? StorageManager.cache).appendingPathComponent("Tasks").appendingPathComponent(id.uuidString)
+                                await Task.detached { try? FileManager.default.removeItem(at:folder) }.value
+                            }
+                        } catch { self.errorMessage=error.localizedDescription }
+                        self.onCompletion?(completed)
+                    }
                 } catch {
                     if let self,!self.shuttingDown,let index=self.jobs.firstIndex(where:{$0.id==id}) {
                         let cancelled=Task.isCancelled || error is CancellationError
@@ -235,7 +249,9 @@ enum WorkflowEngine {
                 continue
             }
             if record.speech,file.pathExtension=="json",let audio,let data=try? Data(contentsOf:file),var transcript=try? JSONDecoder().decode(Transcript.self,from:data) { transcript.source=audio;try transcript.rendered("json").write(to:file,options:.atomic) }
-            let output=try StorageManager.publish(file,category:category(file,action:record.action),root:root)
+            let preferred=index<record.outputs.count ? record.outputs[index]:nil
+            let journal=directory.appendingPathComponent("ExportReceipts").appendingPathComponent("\(index).json")
+            let output=try StorageManager.publishRecoverably(file,category:category(file,action:record.action),root:root,journal:journal,preferred:preferred)
             if [.audio,.video].contains(ContentDetector.kind(output)) { audio=output };await event(.output(index,output))
         }
         try Task.checkCancellation();if cleanup { try? FileManager.default.removeItem(at:directory) }

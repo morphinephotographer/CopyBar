@@ -46,6 +46,62 @@ enum StorageManager {
         }
         throw ToolkitError(.processFailed)
     }
+    // Persist the intended destination before exposing the file. If a crash
+    // happens after rename but before the queue records the output, retry
+    // recognizes those same bytes instead of allocating a duplicate name.
+    struct ExportReceipt:Codable {
+        var source:URL
+        var destination:URL
+        var partialName:String
+    }
+    static func publishRecoverably(_ staged:URL,category:String,root:URL,journal:URL,preferred:URL?=nil) throws -> URL {
+        try Task.checkCancellation()
+        let dir=try directory(root.appendingPathComponent(category,isDirectory:true)).standardizedFileURL
+        let values=try staged.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+        guard values.isSymbolicLink != true else { throw ToolkitError.invalid }
+        // Directory exports retain the existing safe atomic behavior; their
+        // recursive identity is not yet journaled.
+        guard values.isRegularFile==true else { return try publish(staged,category:category,root:root) }
+        guard size(staged)>0 else { throw ToolkitError.verification }
+        let source=staged.standardizedFileURL
+        func validTarget(_ target:URL)->Bool {
+            target.isFileURL && target.standardizedFileURL.deletingLastPathComponent()==dir &&
+            !target.lastPathComponent.hasPrefix(".") && target.lastPathComponent==safeName(target.lastPathComponent)
+        }
+        var intended:URL?
+        if let data=try? Data(contentsOf:journal),let receipt=try? JSONDecoder().decode(ExportReceipt.self,from:data),
+           validTarget(receipt.destination),receipt.partialName.hasPrefix(".CopyBar-"),receipt.partialName.hasSuffix(".partial"),
+           !receipt.partialName.contains("/"),!receipt.partialName.contains("\\") {
+            let target=receipt.destination,partial=dir.appendingPathComponent(receipt.partialName)
+            // Only remove a private, UUID-named temporary file from this journal.
+            let token=String(receipt.partialName.dropFirst(9).dropLast(8))
+            if UUID(uuidString:token) != nil { try? fm.removeItem(at:partial) }
+            if receipt.source.standardizedFileURL==source {
+                if fm.fileExists(atPath:target.path) {
+                    let v=try target.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
+                    if v.isRegularFile==true,v.isSymbolicLink != true,size(target)==size(staged),
+                       try sha256(target)==sha256(staged) { return target }
+                    // Existing different bytes belong to the user. Never replace.
+                } else { intended=target }
+            }
+        }
+        if intended==nil,let preferred,validTarget(preferred),!fm.fileExists(atPath:preferred.path) { intended=preferred }
+        try checkSpace(at:dir,required:max(10_000_000,size(staged)))
+        let hidden=dir.appendingPathComponent(".CopyBar-"+UUID().uuidString+".partial")
+        defer { try? fm.removeItem(at:hidden) }
+        for _ in 0..<100 {
+            let target=intended ?? unique(in:dir,name:staged.lastPathComponent)
+            intended=nil
+            // Journal and data writes precede the rename. A retry can replay
+            // an interrupted copy or verify a completed destination.
+            try atomicJSON(ExportReceipt(source:source,destination:target,partialName:hidden.lastPathComponent),to:journal)
+            if !fm.fileExists(atPath:hidden.path) { try copyStreamed(staged,to:hidden) }
+            try Task.checkCancellation()
+            do { try fm.moveItem(at:hidden,to:target);return target }
+            catch let error as NSError where error.code==NSFileWriteFileExistsError { continue }
+        }
+        throw ToolkitError.processFailed
+    }
     static func sha256(_ url: URL) throws -> String {
         let handle = try FileHandle(forReadingFrom: url); defer { try? handle.close() }
         var hash = SHA256()

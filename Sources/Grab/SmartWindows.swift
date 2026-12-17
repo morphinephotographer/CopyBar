@@ -299,7 +299,7 @@ struct SmartOptionsView:View {
             if speech {
                 Picker(tr("Model","Модель","Модель"),selection:$options.model) { ForEach(WhisperModel.available) { Text($0.id+" · "+ByteCountFormatter.string(fromByteCount:$0.bytes,countStyle:.file)).tag($0.id) } }
                 Picker(S.language,selection:$options.language) { Text(S.automatic).tag("auto");Text("English").tag("en");Text("Українська").tag("uk");Text("Русский").tag("ru") }
-                Text(tr("First use downloads the selected model and engine. Recognition runs locally.","При первом запуске загружаются выбранная модель и движок. Распознавание работает локально.","Під час першого запуску завантажуються обрана модель і рушій. Розпізнавання працює локально.")).font(.caption).foregroundStyle(.secondary)
+                Text(tr("Whisper is built in. Only the selected model downloads. For more reliable recognition, choose the known language.","Whisper встроен. Загружается только выбранная модель. Для более точного распознавания укажите язык записи.","Whisper вбудовано. Завантажується лише обрана модель. Для точнішого розпізнавання вкажіть мову запису.")).font(.caption).foregroundStyle(.secondary)
                 Toggle(tr("Hardware acceleration","Аппаратное ускорение","Апаратне прискорення"),isOn:$options.hardware)
             } else if action == .video {
                 Picker(tr("Container","Контейнер","Контейнер"),selection:$options.format) { Text("MP4").tag("mp4");Text("MKV").tag("mkv") }

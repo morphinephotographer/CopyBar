@@ -1,6 +1,10 @@
+# 0.8.4 build 29 validation status
+
+New regular-file export journal regression tests simulate a crash after rename, edited user destination, and restoring a missing output at its recorded path. Directory exports do not yet have recursive journal identity. Compare small-q5_1 and large-v3-turbo-q5_0 independently even if a language check fails; non-blocking expanded suite, English smoke required. Results pending.
+
 # 0.8.3 build 28 validation status
 
-New regressions cover transactional transcript bundle publication, invalid input and cancellation. An additional CI suite exercises synthetic Ukrainian and Russian speech, automatic language recognition and cancelling a long English recording during inference. This additional suite is non-blocking (developer fixture/voice availability and synthetic speech quality may vary); the English inference smoke remains mandatory. Results pending.
+New regressions cover transactional transcript bundle publication, invalid input and cancellation. An additional CI suite exercises synthetic Ukrainian and Russian speech, automatic language recognition and cancelling a long English recording during inference. This additional suite is non-blocking (developer fixture/voice availability and synthetic speech quality may vary); the English inference smoke remains mandatory. CI 50072586646 attempt 2 passed 45 deterministic and 148 smart checks (193 total), real English inference and installer checksum verification. Ukrainian forced-language synthetic WER 46.2%; auto detection misidentified it as Czech (WER 130.8%), causing the suite to stop before Russian and cancellation. Those latter scenarios remain unverified for build 28.
 
 # 0.8.2 build 27 validation status
 

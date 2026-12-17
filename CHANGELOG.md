@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.4 preview (build 29)
+
+- Journal regular-file export destinations before rename; recover already-published bytes after interruption without duplicate output.
+- Keep checkpoints until completed job state is saved, and never overwrite changed user output during recovery.
+- Independently compare two Whisper models on multilingual fixtures; make explicit language guidance visible.
+
 ## 0.8.3 preview (build 28)
 
 - Stage raw Whisper JSON and temporary PCM privately and clean them on exit.

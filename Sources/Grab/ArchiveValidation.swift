@@ -148,6 +148,22 @@ func runArchiveValidation(root:URL,logger:@escaping @Sendable(String)->Void) asy
     try check(try Data(contentsOf:playlist.outputs[0])==Data([1]),"restored playlist item matches its checkpoint")
     await playlistManager.shutdown()
 
+    // Crash after rename, before persisting the output event: the receipt
+    // identifies the already-exported bytes without inventing another name.
+    let receiptRoot=try StorageManager.directory(work.appendingPathComponent("ReceiptExports"))
+    let receipt=work.appendingPathComponent("ReceiptJournal/0.json")
+    let staged=cache.appendingPathComponent("recovery.txt")
+    try Data("original checkpoint".utf8).write(to:staged)
+    let publishedFirst=try StorageManager.publishRecoverably(staged,category:"Documents",root:receiptRoot,journal:receipt)
+    let publishedAgain=try StorageManager.publishRecoverably(staged,category:"Documents",root:receiptRoot,journal:receipt)
+    try check(publishedFirst==publishedAgain,"receipt recovers exported file after rename without a duplicate")
+    try Data("user edit".utf8).write(to:publishedFirst)
+    let newOutput=try StorageManager.publishRecoverably(staged,category:"Documents",root:receiptRoot,journal:receipt)
+    try check(newOutput != publishedFirst && (try Data(contentsOf:publishedFirst))==Data("user edit".utf8),"receipt never overwrites a changed destination")
+    try fm.removeItem(at:newOutput)
+    let restored=try StorageManager.publishRecoverably(staged,category:"Documents",root:receiptRoot,journal:receipt,preferred:newOutput)
+    try check(restored==newOutput && (try Data(contentsOf:restored))==Data("original checkpoint".utf8),"receipt restores missing export at its recorded path")
+
     let cancelURL=work.appendingPathComponent("cancel/tasks.json")
     let cancelled=await SmartTaskManager(storageURL:cancelURL,cacheRoot:queueCache,outputRoot:queueOutput)
     await MainActor.run {
