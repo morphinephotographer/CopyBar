@@ -2,8 +2,11 @@ name: CopyBar macOS validation
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, "feature/**"]
   pull_request:
+concurrency:
+  group: copybar-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 permissions:
   contents: read
 jobs:
