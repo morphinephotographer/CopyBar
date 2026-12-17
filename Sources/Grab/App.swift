@@ -20,6 +20,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private var historyCopyObserver: NSObjectProtocol?
     func applicationDidFinishLaunching(_ notification: Notification) {
         UserDefaults.standard.register(defaults: ["closeAfterCopy": true, "highlightText": true, "optionDragEnabled": true, "autoCopyArea": true])
+        SmartPreferences.register()
+        ClipboardMonitor.shared.onContent = { content in SmartWindows.shared.suggest(content) }
+        ClipboardMonitor.shared.start()
+        _ = SmartTaskManager.shared
         NSApp.setActivationPolicy(.accessory)
         let mainMenu = NSMenu(), appItem = NSMenuItem(), appMenu = NSMenu()
         mainMenu.addItem(appItem); appItem.submenu = appMenu
@@ -55,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             Task { @MainActor [weak self] in self?.copiedFeedback() }
         }
         capture.onError = { [weak self] in self?.showError($0) }
-        capture.onCopied = { [weak self] text in CopyHistory.shared.add(text); self?.copiedFeedback() }
+        capture.onCopied = { [weak self] text in CopyHistory.shared.add(text); ClipboardMonitor.shared.suppressCurrentWrite(); self?.copiedFeedback() }
         optionDrag.canBegin = { [weak self] in self?.capture.canBeginOptionDrag(at: $0) == true }
         optionDrag.onBegin = { [weak self] in self?.capture.beginOptionDrag(at: $0) }
         optionDrag.onUpdate = { [weak self] in self?.capture.updateOptionDrag(to: $0) }
@@ -162,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if let quitMonitor { NSEvent.removeMonitor(quitMonitor) }
         feedbackTimer?.invalidate()
         if let historyCopyObserver { NotificationCenter.default.removeObserver(historyCopyObserver) }
+        ClipboardMonitor.shared.stop();SmartTaskManager.shared.shutdown()
         optionDrag.stop(); capture.dismiss()
         if let defaultsObserver { NotificationCenter.default.removeObserver(defaultsObserver) }
     }

@@ -5,6 +5,34 @@
 
 **English** · [Українська](docs/README.uk.md) · [Русский](docs/README.ru.md)
 
+## Smart Toolkit preview - 0.7.8
+
+This branch extends CopyBar with private clipboard classification, contextual
+actions, drag/drop, persistent tasks, native processing, Post and local Whisper
+adapters. Optional tools/models install on demand. The current implementation
+and actual Mac tests are documented in [TEST_REPORT.md](TEST_REPORT.md). This
+preview does not complete every item in the full specification. Stable 0.6.3
+instructions below refer to the existing release. Build with `zsh scripts/build.sh`.
+
+Media actions install missing yt-dlp/FFmpeg/FFprobe components on demand after
+an explicit user action; YouTube metadata additionally installs Deno if needed.
+Video selections retain an audio track and automatic selection respects the height
+limit, with a final FFprobe check. Audio extraction forwards bitrate, sample rate,
+channel count and metadata preferences. See TEST_REPORT.md for source-specific
+coverage: a public W3C clip passed video/MP3 checks; the official Sintel YouTube
+source passed video-with-audio, audio-only and English subtitle downloads.
+Available subtitle languages combine manual and automatic captions.
+Playlist mode accepts a first/last item range within positions 1–100 and prefixes
+filenames with their original playlist index. Single-video format IDs are not
+reused across a playlist.
+
+Select or drop several local files/folders and choose **Create Archive** to make
+one ZIP, TAR or TAR.GZ. Conflicting filenames receive a numeric suffix. ZIP, TAR,
+GZIP and TAR.GZ extraction checks paths, links and expansion limits before publishing
+a result. Plain GZIP extracts a single file; TAR archives currently use the USTAR
+subset (regular files and directories, without links or extended PAX headers).
+
+
 ## Copy text from anywhere on your screen
 
 Hold **Option**, drag over an area and release: CopyBar recognizes the text and copies it to your clipboard. Paste it with **Command+V**. Read text from images, videos, presentations and interfaces where ordinary selection is unavailable.
