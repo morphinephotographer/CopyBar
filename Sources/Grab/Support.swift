@@ -110,7 +110,7 @@ struct OCR {
         try Task.checkCancellation()
         let raster: CGImage = try await withCheckedThrowingContinuation { continuation in
             queue.async {
-                do { continuation.resume(returning: try raster(in: image)) }
+                do { continuation.resume(returning: try Self.raster(in: image)) }
                 catch { continuation.resume(throwing: error) }
             }
         }
