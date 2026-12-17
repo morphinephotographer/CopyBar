@@ -195,6 +195,33 @@ func runArchiveValidation(root:URL,logger:@escaping @Sendable(String)->Void) asy
     try check(emptyResult.state == .failed && emptyResult.outputs.isEmpty,"empty checkpoint with missing original cannot report success")
     await emptyManager.shutdown()
 
+    // If queue persistence breaks between preparation and publication, the
+    // worker must stop. Once storage is repaired, retry uses its checkpoint.
+    var barrier=interrupted;barrier.id=UUID();barrier.state = .paused
+    barrier.stage=1;barrier.source=ContentReference(first);barrier.intermediate=[first]
+    barrier.outputs=[]
+    let barrierURL=work.appendingPathComponent("barrier/tasks.json")
+    let barrierOutput=work.appendingPathComponent("BarrierResults")
+    try StorageManager.atomicJSON([barrier],to:barrierURL)
+    let barrierManager=await SmartTaskManager(storageURL:barrierURL,cacheRoot:queueCache,outputRoot:barrierOutput,cleanupEnabled:false)
+    try fm.removeItem(at:barrierURL)
+    // An existing nonempty directory cannot be atomically replaced by a file.
+    _ = try StorageManager.directory(barrierURL)
+    try Data([1]).write(to:barrierURL.appendingPathComponent("Blocker"))
+    await barrierManager.retry(barrier.id)
+    let blocked=try await finished(barrierManager)
+    try check(blocked.state == .failed && blocked.stage==2 && blocked.outputs.isEmpty && !fm.fileExists(atPath:barrierOutput.path),"failed checkpoint persistence prevents publication")
+    await barrierManager.retry(barrier.id)
+    let stillBlocked=try await finished(barrierManager)
+    try check(stillBlocked.state == .failed && stillBlocked.intermediate==blocked.intermediate && stillBlocked.outputs.isEmpty && !fm.fileExists(atPath:barrierOutput.path),"retry cannot bypass an unwritten stage-two checkpoint")
+    try fm.removeItem(at:barrierURL)
+    await barrierManager.retry(barrier.id)
+    let afterRepair=try await finished(barrierManager)
+    try check(afterRepair.state == .completed && afterRepair.outputs.count==1 && afterRepair.intermediate==blocked.intermediate,"retry after persistence failure reuses the processed checkpoint")
+    let durable=try JSONDecoder().decode([JobRecord].self,from:Data(contentsOf:barrierURL))
+    try check(durable.first?.state == .completed && durable.first?.outputs==afterRepair.outputs,"completed job and exact output persisted after repair")
+    await barrierManager.shutdown()
+
     let stopURL=work.appendingPathComponent("shutdown/tasks.json")
     let stopped=await SmartTaskManager(storageURL:stopURL,cacheRoot:queueCache,outputRoot:queueOutput)
     await MainActor.run { stopped.enqueue(batch,action:.createArchive,options:options);stopped.shutdown() }

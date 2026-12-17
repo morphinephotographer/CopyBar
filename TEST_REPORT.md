@@ -1,3 +1,7 @@
+# 0.8.6 build 31 draft validation status
+
+Pending macOS CI. New regressions simulate a non-writable queue destination after a stage-one checkpoint, verify that publication is blocked on the first attempt and on retry, then repair the storage destination and verify retry of the processed checkpoint plus persisted completed output. Checkpoint writes are atomic at the file level; this does not guarantee survival of abrupt power loss.
+
 # 0.8.5 build 30 validation status
 
 Pending macOS CI. New tests synchronize cancellation on actual CLI launch (not progress text), require clean output and bounded cancellation latency, and independently exercise a running child process. Model and language recommendations are opt-in; no claim of fixed automatic detection.

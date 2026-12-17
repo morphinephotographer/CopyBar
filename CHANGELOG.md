@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.8.6 preview (build 31)
+
+- Commit intermediate checkpoints and each published output to the task queue before the worker continues.
+- Stop processing on checkpoint persistence failure; keep checkpoints available for retry, and notify completion only after persistence succeeds.
+- Add regressions for a blocked queue file and a subsequent successful retry.
+
 ## 0.8.5 preview (build 30)
 
 - Verify long Whisper cancellation after actual process launch, without depending on progress text.

@@ -5,7 +5,7 @@
 
 **English** · [Українська](docs/README.uk.md) · [Русский](docs/README.ru.md)
 
-## Smart Toolkit preview - 0.8.5
+## Smart Toolkit preview - 0.8.6
 
 This branch extends CopyBar with private clipboard classification, contextual
 actions, drag/drop, persistent tasks, native processing, Post and local Whisper

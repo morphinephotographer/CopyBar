@@ -98,6 +98,12 @@ final class SmartTaskManager:ObservableObject {
         let persistence=self.persistence,url=storageURL
         Task { do { try await Task.detached { try persistence.save(snapshot,revision:r,to:url) }.value } catch { self.errorMessage=error.localizedDescription } }
     }
+    // Critical checkpoint writes are a barrier, not fire-and-forget. The
+    // worker must not export or discard cached files until the queue records them.
+    private func persistImmediately() throws {
+        revision+=1
+        try persistence.save(jobs,revision:revision,to:storageURL)
+    }
     func cancel(_ id:UUID,pause:Bool=false) {
         guard let index=jobs.firstIndex(where:{$0.id==id}),!jobs[index].state.terminal else { return }
         if let task=active[id] {
@@ -121,18 +127,22 @@ final class SmartTaskManager:ObservableObject {
     }
     func prioritize(_ id:UUID) { if let index=jobs.firstIndex(where:{$0.id==id}) { jobs[index].priority+=1;persist();schedule() } }
     func clearCompleted() { jobs.removeAll { $0.state.terminal };persist() }
-    private func event(_ event:WorkflowEvent,id:UUID,generation:UUID) {
-        guard generations[id]==generation,let index=jobs.firstIndex(where:{$0.id==id}),!jobs[index].state.terminal else { return }
+    private func event(_ event:WorkflowEvent,id:UUID,generation:UUID) throws {
+        guard generations[id]==generation,let index=jobs.firstIndex(where:{$0.id==id}),!jobs[index].state.terminal else {
+            if case .state = event { return }
+            throw CancellationError()
+        }
         switch event {
         case .state(let state,let value,let speed):
             guard !shuttingDown,active[id]?.isCancelled != true else { return }
             if jobs[index].stage>=1 && state == .downloading || jobs[index].stage>=2 && state != .exporting { return }
             jobs[index].state=state;jobs[index].progress=max(0,min(1,value));jobs[index].speed=max(0,speed)
-        case .checkpoint(let files,let stage):jobs[index].intermediate=files;jobs[index].stage=stage;persist()
+        case .checkpoint(let files,let stage):
+            jobs[index].intermediate=files;jobs[index].stage=stage;try persistImmediately()
         case .output(let position,let output):
             if position < jobs[index].outputs.count { jobs[index].outputs[position]=output }
             else { jobs[index].outputs.append(output) }
-            persist()
+            try persistImmediately()
         }
     }
     private func eligible(_ candidate:JobRecord)->Bool {
@@ -151,7 +161,10 @@ final class SmartTaskManager:ObservableObject {
             generations[id]=generation
             if let index=jobs.firstIndex(where:{$0.id==id}) { jobs[index].state = .preparing }
             active[id]=Task { [weak self] in
-                let worker=Task.detached { try await WorkflowEngine.run(record,root:root,cleanup:false,cacheRoot:cacheRoot) { [weak self] event in await self?.event(event,id:id,generation:generation) } }
+                let worker=Task.detached { try await WorkflowEngine.run(record,root:root,cleanup:false,cacheRoot:cacheRoot) { [weak self] event in
+                    guard let self else { throw CancellationError() }
+                    try await self.event(event,id:id,generation:generation)
+                } }
                 do {
                     try await withTaskCancellationHandler { try await worker.value } onCancel:{ worker.cancel() }
                     try Task.checkCancellation()
@@ -160,14 +173,11 @@ final class SmartTaskManager:ObservableObject {
                         // Preserve checkpoints and export receipts until the
                         // completed queue state is durably saved.
                         let completed=self.jobs[index]
-                        self.revision+=1
-                        do {
-                            try self.persistence.save(self.jobs,revision:self.revision,to:self.storageURL)
-                            if cleanup {
-                                let folder=(cacheRoot ?? StorageManager.cache).appendingPathComponent("Tasks").appendingPathComponent(id.uuidString)
-                                await Task.detached { try? FileManager.default.removeItem(at:folder) }.value
-                            }
-                        } catch { self.errorMessage=error.localizedDescription }
+                        try self.persistImmediately()
+                        if cleanup {
+                            let folder=(cacheRoot ?? StorageManager.cache).appendingPathComponent("Tasks").appendingPathComponent(id.uuidString)
+                            await Task.detached { try? FileManager.default.removeItem(at:folder) }.value
+                        }
                         self.onCompletion?(completed)
                     }
                 } catch {
@@ -187,12 +197,11 @@ final class SmartTaskManager:ObservableObject {
         for id in active.keys { paused.insert(id);active[id]?.cancel() }
         for index in jobs.indices where jobs[index].state.running || jobs[index].state == .pending { jobs[index].state = .paused;jobs[index].issue=S.interrupted }
         // Flush before AppKit exits; older asynchronous writes cannot replace it.
-        revision+=1
-        do { try persistence.save(jobs,revision:revision,to:storageURL) } catch { errorMessage=error.localizedDescription }
+        do { try persistImmediately() } catch { errorMessage=error.localizedDescription }
     }
 }
 enum WorkflowEngine {
-    static func run(_ record:JobRecord,root:URL,cleanup:Bool,cacheRoot:URL?=nil,event:@escaping @Sendable(WorkflowEvent) async -> Void) async throws {
+    static func run(_ record:JobRecord,root:URL,cleanup:Bool,cacheRoot:URL?=nil,event:@escaping @Sendable(WorkflowEvent) async throws -> Void) async throws {
         try Task.checkCancellation()
         _ = try record.options.validated()
         let directory=try StorageManager.directory((cacheRoot ?? StorageManager.cache).appendingPathComponent("Tasks").appendingPathComponent(record.id.uuidString))
@@ -205,16 +214,16 @@ enum WorkflowEngine {
                 guard files.allSatisfy({$0.isFileURL && FileManager.default.fileExists(atPath:$0.path)}) else { throw ToolkitError.unavailable }
             }
             else if record.action == .download || record.kind == .directURL {
-                await event(.state(.downloading,0,0));files=[try await NativeDownloadEngine().fetch(source,directory:try StorageManager.directory(directory.appendingPathComponent("Download"))) { p in Task { await event(.state(.downloading,p.fraction,p.bytesPerSecond)) } }]
+                try await event(.state(.downloading,0,0));files=[try await NativeDownloadEngine().fetch(source,directory:try StorageManager.directory(directory.appendingPathComponent("Download"))) { p in Task { try? await event(.state(.downloading,p.fraction,p.bytesPerSecond)) } }]
             } else {
-                await event(.state(.downloading,0,0));files=try await MediaDownloadEngine.download(source,action:record.action,options:record.options,into:try StorageManager.directory(directory.appendingPathComponent("Download")),resumeJob:record.id) { fraction in Task { await event(.state(.downloading,fraction,0)) } }
+                try await event(.state(.downloading,0,0));files=try await MediaDownloadEngine.download(source,action:record.action,options:record.options,into:try StorageManager.directory(directory.appendingPathComponent("Download")),resumeJob:record.id) { fraction in Task { try? await event(.state(.downloading,fraction,0)) } }
             }
-            stage=1;await event(.checkpoint(files,stage))
+            stage=1;try await event(.checkpoint(files,stage))
         }
         try Task.checkCancellation()
         if stage==1 {
             if record.action == .createArchive {
-                await event(.state(.compressing,0,0))
+                try await event(.state(.compressing,0,0))
                 files=[try await ArchiveEngine.create(files,format:record.options.format.isEmpty ? "zip":record.options.format,into:directory)]
             } else if source.isFileURL || (record.kind == .directURL && record.action != .download) || record.speech || record.action == .smallVideo || !record.options.customSteps.isEmpty {
                 var results:[URL]=[]
@@ -236,10 +245,14 @@ enum WorkflowEngine {
                     results += processed
                 };files=results
             }
-            stage=2;await event(.checkpoint(files,stage))
+            stage=2
         }
         guard !files.isEmpty else { throw ToolkitError.verification }
-        await event(.state(.exporting,0,0))
+        // Recommit resumed stage-two checkpoints as well: a previous failed
+        // write may have left them only in the in-memory record.
+        try await event(.checkpoint(files,stage))
+        try Task.checkCancellation()
+        try await event(.state(.exporting,0,0))
         var audio:URL?
         for (index,file) in files.enumerated() {
             try Task.checkCancellation()
@@ -252,7 +265,7 @@ enum WorkflowEngine {
             let preferred=index<record.outputs.count ? record.outputs[index]:nil
             let journal=directory.appendingPathComponent("ExportReceipts").appendingPathComponent("\(index).json")
             let output=try StorageManager.publishRecoverably(file,category:category(file,action:record.action),root:root,journal:journal,preferred:preferred)
-            if [.audio,.video].contains(ContentDetector.kind(output)) { audio=output };await event(.output(index,output))
+            if [.audio,.video].contains(ContentDetector.kind(output)) { audio=output };try await event(.output(index,output))
         }
         try Task.checkCancellation();if cleanup { try? FileManager.default.removeItem(at:directory) }
     }
@@ -262,9 +275,9 @@ enum WorkflowEngine {
         }
         if [.transcribe,.lecture,.podcast].contains(action) { return "Transcriptions" };if [.extract,.createArchive].contains(action) { return "Archives" };return "Documents"
     }
-    static func process(_ source:URL,action:SmartAction,options:ActionOptions,directory:URL,event:@escaping @Sendable(WorkflowEvent) async -> Void) async throws -> [URL] {
+    static func process(_ source:URL,action:SmartAction,options:ActionOptions,directory:URL,event:@escaping @Sendable(WorkflowEvent) async throws -> Void) async throws -> [URL] {
         let state:JobState=action == .transcribe ? .transcribing:action == .compress ? .compressing:.processing
-        await event(.state(state,0,0));let progress:@Sendable(Double)->Void={ value in Task { await event(.state(state,value,0)) } }
+        try await event(.state(state,0,0));let progress:@Sendable(Double)->Void={ value in Task { try? await event(.state(state,value,0)) } }
         switch action {
         case .transcribe:return try await WhisperEngine.transcribe(source,options:options,into:directory,progress:progress)
         case .frames:return [try await NativeMediaEngine.frames(source,interval:options.frameInterval,into:directory)]
